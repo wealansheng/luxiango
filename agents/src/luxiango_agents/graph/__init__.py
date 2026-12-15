@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from ..config import Settings
 from ..errors import ChatError
 from ..events import BusinessEvent
-from ..prompts import ANSWER_PROMPT, SYSTEM_PROMPT
+from ..stage_agents import StageAgent
 from ..schemas import ChatRequest
 from ..tools import TravelSearchInput
 from ..usage import record_search, token_usage_callback
@@ -31,7 +31,6 @@ logger = logging.getLogger("luxiango.search")
 class State(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     tool_calls: int
-    planning_steps: int
     next_step: str
     pending_input: dict | None
     unanswered_calls: list[dict]
@@ -41,29 +40,78 @@ class State(TypedDict):
     search_seconds: float
     has_traffic_facts: bool
     search_failure: str
+    analysis: dict
+    integration: dict
+    active_agent: str
+    stage_steps: dict[str, int]
+    stage_feedback: dict[str, list[BaseMessage]]
 
 
 class ChatGraph:
     # Agent 通过结构化工具调用自主决定是否追问；图仅验证协议并执行暂停或业务调用。
     def __init__(self, model, tools: list, settings: Settings, web_provider: WebSearchProvider | None = None):
-        planner = model.bind_tools(tools)
         tool_map = {tool.name: tool for tool in tools}
         human_tool = tool_map.get("request_human_input")
-        # 最终组织回复时也可能发现缺失信息；仍允许请求确认，但不再开放其他业务工具。
-        answer_model = model.bind_tools([human_tool]) if human_tool is not None else model
+        human_tools = [human_tool] if human_tool is not None else []
+        self.agents = {name: StageAgent(name, model, tools if name == "plan" else human_tools)
+                       for name in ("analyze", "plan", "integrate", "answer")}
 
-        async def plan(state: State):
-            steps = state.get("planning_steps", 0)
+        async def invoke_agent(name: str, state: State):
+            # 每个角色单独限额，正常四阶段调用不会挤占业务工具或规划额度。
+            steps = state["stage_steps"].get(name, 0)
             if steps >= settings.max_planning_steps:
-                raise ChatError("PLANNING_LIMIT", "Agent 连续规划未能完成，请重新发送需求。")
+                raise ChatError("PLANNING_LIMIT", "Agent 连续处理未能完成，请重新发送需求。")
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
-            hint = capability_hint(latest) if isinstance(latest, str) else None
-            if hint:
-                messages = [*messages, SystemMessage(content=f"能力提示：{hint} 类信息优先联网参考。是否还需要用户补充或确认，由你根据全部上下文决定；需要时调用 request_human_input。")]
-            result = await planner.ainvoke(messages)
-            return {"messages": [result], "planning_steps": steps + 1,
-                    "next_step": "gate" if result.tool_calls else "answer"}
+            handoff = {"analysis": state["analysis"], "integration": state["integration"],
+                       "evidence": state["evidence"], "search_note": state["search_failure"],
+                       "capability_hint": capability_hint(latest) if isinstance(latest, str) else None,
+                       "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"],
+                       "remaining_search_calls": settings.web_search_max_calls - state["search_calls"]}
+            result = await self.agents[name].ainvoke(messages, handoff, state["stage_feedback"].get(name, []))
+            return result, {"active_agent": name, "stage_steps": {**state["stage_steps"], name: steps + 1}}
+
+        async def structured_stage(name: str, state: State):
+            result, update = await invoke_agent(name, state)
+            if any(call["name"] == "request_human_input" for call in result.tool_calls):
+                return {**update, "messages": [result], "next_step": "gate"}
+            completion_name, schema = self.agents[name].completion
+            try:
+                if len(result.tool_calls) != 1 or result.tool_calls[0]["name"] != completion_name:
+                    raise ValueError("阶段交接必须使用指定结构化工具")
+                data = schema.model_validate(result.tool_calls[0]["args"]).model_dump()
+                if name == "integrate":
+                    ids = {item["id"] for item in state["evidence"]}
+                    if any((fact["kind"] == "web" and not fact["source_ids"])
+                           or any(identifier not in ids for identifier in fact["source_ids"]) for fact in data["facts"]):
+                        raise ValueError("网页事实必须关联已有证据编号")
+                    if data["next_action"] == "replan" and not data["reason"].strip():
+                        raise ValueError("退回规划需要说明缺少的可查询信息")
+            except (ValidationError, ValueError):
+                # 修复留在原角色，不把非法交接降级为可用分析或交给其他角色猜测。
+                note = f"阶段交接无效，请仅调用 {completion_name} 并满足字段契约；网页事实需已有来源，replan 需 reason。需要用户确认时仅调用 request_human_input。"
+                feedback = [result, *[ToolMessage(tool_call_id=call["id"], content=note) for call in result.tool_calls]]
+                if not result.tool_calls:
+                    feedback.append(SystemMessage(content=note))
+                return {**update, "stage_feedback": {**state["stage_feedback"], name: feedback}, "next_step": name}
+            key = "analysis" if name == "analyze" else "integration"
+            return {**update, key: data, "stage_feedback": {**state["stage_feedback"], name: []},
+                    "next_step": "plan" if name == "analyze" or data["next_action"] == "replan" else "answer"}
+
+        async def analyze(state: State):
+            return await structured_stage("analyze", state)
+
+        async def integrate(state: State):
+            # 配置缺失是确定的运行状态，不需要模型反复确认或伪造证据。
+            if (state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]
+                    and (not settings.web_search_enabled or web_provider is None)):
+                return {"next_step": "answer"}
+            return await structured_stage("integrate", state)
+
+        async def plan(state: State):
+            result, update = await invoke_agent("plan", state)
+            return {**update, "messages": [result],
+                    "next_step": "gate" if result.tool_calls else "integrate"}
 
         async def gate(state: State):
             calls = state["messages"][-1].tool_calls
@@ -78,10 +126,12 @@ class ChatGraph:
                     # 格式错误交给 Agent 在预算内修正，绝不退回预置业务表单。
                     results = [ToolMessage(tool_call_id=call["id"], content=json.dumps({
                         "status": "invalid_arguments", "message": "人机交互结构无效：只发起一个 request_human_input，使用支持的控件、唯一字段和有效选项，条件项只能依赖前面的单选。其他调用未执行。"}, ensure_ascii=False)) for call in calls]
-                    return {"messages": results, "next_step": "plan"}
+                    return {"messages": results, "next_step": state["active_agent"]}
                 # 同批的业务调用全部延后，不能在用户确认之前产生外部副作用。
                 return {"pending_input": pending, "unanswered_calls": calls,
                         "web_requests": [], "next_step": "human_input"}
+            if any(call["name"] not in self.agents[state["active_agent"]].tool_names for call in calls):
+                raise ChatError("INVALID_TOOL_CALL", "当前 Agent 无权执行该查询，请重新发送需求。")
             return {"next_step": "tools"}
 
         async def human_input(state: State):
@@ -107,8 +157,9 @@ class ChatGraph:
             messages.extend([AIMessage(content=pending["question"]), HumanMessage(content=summary)])
             # 用户回复后重新由 Agent 决定下一步，可以继续追问、调用任意业务工具或直接回答。
             # 用户提供新信息即开始新一轮执行；不能把此前的确认、查询和修正次数持续累计。
-            return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "plan",
-                    "tool_calls": 0, "planning_steps": 0, "search_calls": 0, "search_seconds": 0}
+            return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "analyze",
+                    "tool_calls": 0, "search_calls": 0, "search_seconds": 0,
+                    "analysis": {}, "integration": {}, "stage_steps": {}, "stage_feedback": {}}
 
         async def execute_tools(state: State):
             calls = state["messages"][-1].tool_calls
@@ -164,7 +215,7 @@ class ChatGraph:
                 if value.get("status") == "invalid_arguments" or value.get("status") == "needs_clarification" and value.get("reason") != "place_not_found":
                     needs_planning = True
             return {"messages": results, "tool_calls": count, "web_requests": web_requests, "has_traffic_facts": has_facts,
-                    "next_step": "plan" if needs_planning else "web_search" if web_requests else "answer" if route_finished else "plan"}
+                    "next_step": "plan" if needs_planning else "web_search" if web_requests else "integrate" if route_finished else "plan"}
 
         async def web_search(state: State):
             # 搜索关闭时明确告知，不调用搜索 API 或让模型伪造检索结果。
@@ -234,34 +285,34 @@ class ChatGraph:
                 text = state["search_failure"]
                 # 返回的 AIMessage 会进入 messages 流，不能再经 custom 通道发送同一文本。
                 return {"messages": [AIMessage(content=text)], "next_step": "done"}
-            evidence = []
-            if state["evidence"] or state["search_failure"]:
-                # 网页摘要放在工具结果角色中，避免将不可信网页内容提升为系统指令。
-                evidence_id = uuid4().hex
-                evidence = [AIMessage(content="", tool_calls=[{"name": "web_search_evidence", "args": {},
-                    "id": evidence_id, "type": "tool_call"}]), ToolMessage(tool_call_id=evidence_id,
-                    content=json.dumps({"evidence": state["evidence"], "search_note": state["search_failure"]}, ensure_ascii=False))]
-            result = await answer_model.ainvoke([*state["messages"], *evidence, SystemMessage(content=ANSWER_PROMPT)])
+            result, update = await invoke_agent("answer", state)
             if any(call["name"] != "request_human_input" for call in result.tool_calls):
                 raise ChatError("INVALID_TOOL_CALL", "回复阶段只能请求用户确认，请重新发送需求。")
-            return {"messages": [result], "next_step": "gate" if result.tool_calls else "done"}
+            return {**update, "messages": [result], "next_step": "gate" if result.tool_calls else "done"}
 
         # 只有最终回答节点的文本对外流出；规划和工具内部消息不会直接暴露给页面。
         builder = StateGraph(State)
+        builder.add_node("analyze", analyze)
         builder.add_node("plan", plan)
+        builder.add_node("integrate", integrate)
         builder.add_node("gate", gate)
         builder.add_node("human_input", human_input)
         builder.add_node("tools", execute_tools)
         builder.add_node("answer", answer)
         builder.add_node("web_search", web_search)
-        builder.add_edge("web_search", "answer")
-        builder.add_edge(START, "plan")
+        builder.add_edge("web_search", "integrate")
+        builder.add_edge(START, "analyze")
+        builder.add_conditional_edges("analyze", lambda state: state["next_step"],
+                                      {"gate": "gate", "analyze": "analyze", "plan": "plan"})
         builder.add_conditional_edges("plan", lambda state: state["next_step"],
-                                      {"gate": "gate", "answer": "answer", "human_input": "human_input"})
-        builder.add_conditional_edges("gate", lambda state: state["next_step"], {"tools": "tools", "human_input": "human_input", "plan": "plan"})
+                                      {"gate": "gate", "integrate": "integrate"})
+        builder.add_conditional_edges("integrate", lambda state: state["next_step"],
+                                      {"gate": "gate", "integrate": "integrate", "plan": "plan", "answer": "answer"})
+        builder.add_conditional_edges("gate", lambda state: state["next_step"],
+                                      {name: name for name in ("tools", "human_input", "analyze", "plan", "integrate", "answer")})
         builder.add_conditional_edges("tools", lambda state: state["next_step"],
-                                      {"plan": "plan", "answer": "answer", "human_input": "human_input", "web_search": "web_search"})
-        builder.add_edge("human_input", "plan")
+                                      {"plan": "plan", "integrate": "integrate", "web_search": "web_search"})
+        builder.add_edge("human_input", "analyze")
         builder.add_conditional_edges("answer", lambda state: state["next_step"], {"gate": "gate", "done": END})
         self.checkpointer = InMemorySaver()
         self.graph = builder.compile(checkpointer=self.checkpointer)
@@ -283,7 +334,7 @@ class ChatGraph:
         # 新请求创建独立线程，恢复请求只使用服务端保存的内部线程，不信任客户端线程 ID。
         thread_id = self.pending.claim(request.resume_token) if request.resume_token else uuid4().hex
         paused = False
-        messages = [SystemMessage(content=SYSTEM_PROMPT)]
+        messages = []
         for message in request.messages:
             cls = HumanMessage if message.role == "user" else AIMessage
             messages.append(cls(content=message.content))
@@ -295,14 +346,15 @@ class ChatGraph:
                 return
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
             input_value = Command(resume={"values": values} if values is not None else request.message) if request.resume_token else {
-                "messages": messages, "tool_calls": 0, "planning_steps": 0, "next_step": "plan",
+                "messages": messages, "tool_calls": 0, "next_step": "analyze",
                 "pending_input": None, "unanswered_calls": [], "web_requests": [], "evidence": [], "search_calls": 0, "search_seconds": 0,
-                "has_traffic_facts": False, "search_failure": "",
+                "has_traffic_facts": False, "search_failure": "", "analysis": {}, "integration": {},
+                "active_agent": "analyze", "stage_steps": {}, "stage_feedback": {},
             }
             async for mode, payload in self.graph.astream(
                 input_value, config={"configurable": {"thread_id": thread_id},
                                      "callbacks": [token_usage_callback],
-                                     "recursion_limit": self.settings.max_planning_steps * 3 + 8},
+                                     "recursion_limit": self.settings.max_planning_steps * 10 + 16},
                 stream_mode=["messages", "updates", "custom"],
             ):
                 if mode == "custom" and isinstance(payload, BusinessEvent):

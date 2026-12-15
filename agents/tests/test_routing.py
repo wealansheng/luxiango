@@ -13,6 +13,7 @@ from luxiango_agents.graph.human import InputRequired
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.schemas import ChatRequest
 from luxiango_agents.tools import create_tools
+from stage_fixtures import fixed_handoff
 
 
 def place(name, lat, lng, address="黄浦区人民大道185号", gps="gcj"):
@@ -128,7 +129,8 @@ class RouteProviderTests(unittest.IsolatedAsyncioTestCase):
 
 class PlanningModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, **kwargs):
-        return self
+        handoff = fixed_handoff(tools)
+        return handoff if handoff is not None else self
 
 
 class RouteGraphTests(unittest.IsolatedAsyncioTestCase):

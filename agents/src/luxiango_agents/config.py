@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     max_message_chars: int = Field(8000, ge=1)
     max_context_chars: int = Field(16000, ge=1)
     max_tool_calls: int = Field(4, ge=1, le=20)
-    # 人机交互不占业务查询额度；模型在单次请求内的连续规划另设预算，防止格式修正死循环。
+    # 人机交互不占业务查询额度；四个角色分别限制调用次数，防止修复或退回规划形成死循环。
     max_planning_steps: int = Field(12, ge=1, le=50)
     max_output_tokens: int = Field(1024, ge=1)
     max_concurrent_requests: int = Field(8, ge=1)

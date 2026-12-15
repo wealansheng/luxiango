@@ -74,10 +74,11 @@ luxiango/
 │       ├── main.py
 │       ├── config.py
 │       ├── events.py                 # 对外业务事件
+│       ├── stage_agents.py           # 四 Agent 与结构化交接契约
 │       ├── graph/                    # 状态、节点与编排
 │       ├── tools/                    # 交通查询工具
 │       ├── providers/                # 车来了与博查 HTTP 适配
-│       └── prompts/
+│       └── prompts/                  # 公共规则与四个角色独立提示词
 ├── chelaile-api-server/               # 按实际来源引入的服务或运行包
 ├── deploy/                           # 配置模板、Nginx 和 PM2 启动说明
 ├── scripts/                          # 本地启动、检查和跨服务联调
@@ -103,27 +104,33 @@ luxiango/
 
 ```mermaid
 flowchart TD
-    START[接收历史与本轮输入] --> UNDERSTAND[理解消息]
-    UNDERSTAND --> DECISION{Agent 结构化决策}
-    DECISION -->|直接回答| ANSWER[生成文本回复]
-    DECISION -->|request_human_input| ASK[校验动态卡片并 interrupt]
+    START[接收历史与本轮输入] --> UNDERSTAND[分析 Agent：结构化需求]
+    UNDERSTAND --> PLAN[规划 Agent：工具决策]
+    UNDERSTAND -->|需要确认| ASK[校验动态卡片并 interrupt]
+    PLAN -->|request_human_input| ASK
     ASK --> WAIT[返回 input_required 和 done]
     WAIT -->|用户补充信息与 resume_token| RESUME[Command resume 恢复]
     RESUME --> UNDERSTAND
-    DECISION -->|业务查询| CAPABILITY{能力路由}
+    PLAN -->|业务查询| CAPABILITY{能力路由}
+    PLAN -->|无需查询| INTEGRATE[整合 Agent：核对依据]
     CAPABILITY -->|同城当前公交地铁| TOOL[调用车来了工具]
     CAPABILITY -->|跨城/未来日期/攻略/周边等| WEB[博查搜索与证据筛选]
     TOOL --> RESULT{调用结果}
-    RESULT -->|成功| ANSWER
-    RESULT -->|地点需确认或参数无效| UNDERSTAND
+    RESULT -->|成功| INTEGRATE
+    RESULT -->|地点需确认或参数无效| PLAN
     RESULT -->|无覆盖/空结果/故障且搜索启用| WEB
     RESULT -->|错误且无法兜底| FAILURE[输出错误事件]
-    WEB --> ANSWER
+    WEB --> INTEGRATE
+    INTEGRATE -->|需要确认| ASK
+    INTEGRATE -->|缺少可查询子任务| PLAN
+    INTEGRATE -->|依据充分| ANSWER[回答 Agent：流式回复]
     ANSWER -->|仍有不确定或缺失信息| ASK
     ANSWER --> STREAM[输出回复增量与完成事件]
 ```
 
-LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。Agent 根据上下文自主判断不确定点；只要拿不准、缺少信息、存在歧义或需要用户选择，就必须以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停。最终回复阶段也开放该确认工具，新发现问题时返回校验与暂停流程，不以普通文字追问代替卡片。不重复询问已确认且未变化的信息。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
+LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、整合、回答四个实际模型节点。四个 Agent 使用独立提示词与工具权限，当前共享模型配置；分析和整合通过 Pydantic 校验后的结构化数据交接，只有规划执行交通/搜索，只有回答输出正文。整合可将遗漏子任务退回规划，交接格式错误由原角色修正。详见 [四 Agent 工作流](AGENT_WORKFLOW.md)。
+
+四个 Agent 均根据上下文自主判断不确定点；只要拿不准、缺少信息、存在歧义或需要用户选择，就必须以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停，不以普通文字追问代替卡片。不重复询问已确认且未变化的信息。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
 
 用户下一轮通过原聊天接口提交文本或 `human_input.values`，并携带 `resume_token`，通过 `Command(resume=...)` 恢复原线程。结构化值连同卡片标签和选项交还 Agent，由它决定继续追问、调用业务工具或回答，不按字段名称自动合并路线参数。暂停节点重放前不执行外部查询。
 

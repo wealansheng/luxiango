@@ -56,7 +56,10 @@ class ModelFixture(BaseHTTPRequestHandler):
         wants_human = any(message["role"] == "user" and (message["content"].startswith("人机确认：")
                           or "帮我规划路线" in message["content"]) for message in messages)
         wants_route = user.startswith("规划上海") or wants_human
-        results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+        handoff_ids = {call["id"] for message in messages for call in message.get("tool_calls", [])
+                       if call["function"]["name"] == "agent_handoff"}
+        results = [json.loads(message["content"]) for message in messages
+                   if message["role"] == "tool" and message["tool_call_id"] not in handoff_ids]
         self.tool_results.extend(results)
         if user == "model-error":
             body = json.dumps({"error": {"message": "fixture unavailable", "type": "server_error"}}).encode()
@@ -79,8 +82,25 @@ class ModelFixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode())
             self.wfile.flush()
 
-        # 最终回复阶段也绑定 HITL 工具；只有出现其他业务工具时才是规划阶段。
-        if any(item["function"]["name"] != "request_human_input" for item in request.get("tools", [])):
+        names = {item["function"]["name"] for item in request.get("tools", [])}
+        # 协议夹具显式识别四种角色，不将分析/整合的交接工具误认为业务查询。
+        completed = next((name for name in ("submit_analysis", "submit_integration") if name in names), None)
+        if completed:
+            if completed == "submit_analysis":
+                args = {"goal": user, "tasks": [user], "confirmed_context": [],
+                        "query_kind": "web" if wants_web else "transit"}
+            else:
+                args = {"facts": [], "answer_outline": ["基于工具记录回复"], "limitations": [], "next_action": "answer", "reason": ""}
+            selected = completed
+            if completed == "submit_integration" and wants_web and "无结果" in user:
+                selected = "request_human_input"
+                args = {"question": "未找到可核实的信息，请补充更具体的目的地。", "card": {
+                    "title": "确认查询信息", "fields": [{"key": "destination_hint", "type": "text", "label": "具体目的地",
+                    "required": True, "default": "", "max_length": 100}]}}
+            delta({"role": "assistant", "tool_calls": [{"index": 0, "id": f"{selected}-fixture", "type": "function",
+                "function": {"name": selected, "arguments": json.dumps(args, ensure_ascii=False)}}]})
+            delta({}, "tool_calls")
+        elif "plan_transit_route" in names:
             call = None
             if wants_web:
                 call = {"name": "search_travel", "arguments": json.dumps({"topic": "guide", "city": "上海", "query": user}, ensure_ascii=False)}
@@ -118,13 +138,6 @@ class ModelFixture(BaseHTTPRequestHandler):
             else:
                 delta({"role": "assistant", "content": "PRIVATE PLANNING"})
                 delta({}, "stop")
-        elif wants_web and "无结果" in user:
-            args = {"question": "未找到可核实的信息，请补充更具体的目的地。", "card": {
-                "title": "确认查询信息", "fields": [{"key": "destination_hint", "type": "text", "label": "具体目的地",
-                "required": True, "default": "", "max_length": 100}]}}
-            delta({"role": "assistant", "tool_calls": [{"index": 0, "id": "clarify-search", "type": "function",
-                "function": {"name": "request_human_input", "arguments": json.dumps(args, ensure_ascii=False)}}]})
-            delta({}, "tool_calls")
         else:
             if wants_web:
                 text = "联网检索参考：上海出行可查运营方公告 [1]，游玩建议以官方信息为准 [2]。"

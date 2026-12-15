@@ -22,6 +22,7 @@ from luxiango_agents.usage import (RequestUsage, TokenUsageCallback, UsageMiddle
 from test_human import ask_call
 from test_routing import PlanningModel, RoutingFixture
 from test_web_search import SearchFixture, search_call
+from stage_fixtures import completion
 
 
 def with_usage(message, total):
@@ -158,12 +159,21 @@ class UsageApiTests(unittest.TestCase):
             payload = json.loads(request.content)
             requests.append(payload)
             self.assertEqual(payload.get("stream_options"), {"include_usage": True})
-            planning = any(item["function"]["name"] != "request_human_input" for item in payload.get("tools", []))
-            total = 17 if planning else 23
-            content = "内部规划" if planning else "你好"
-            if not planning:
-                self.assertEqual([item["function"]["name"] for item in payload["tools"]], ["request_human_input"])
-            chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}]}
+            names = {item["function"]["name"] for item in payload.get("tools", [])}
+            completed = next((name for name in ("submit_analysis", "submit_integration") if name in names), None)
+            if completed:
+                self.assertEqual(names, {completed, "request_human_input"})
+                total = 11 if completed == "submit_analysis" else 19
+                call = completion(completed).tool_calls[0]
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": call["id"], "type": "function",
+                    "function": {"name": completed, "arguments": json.dumps(call["args"])}}]}
+            else:
+                planning = "plan_transit_route" in names
+                total = 17 if planning else 23
+                delta = {"role": "assistant", "content": "内部规划" if planning else "你好"}
+                if not planning:
+                    self.assertEqual(names, {"request_human_input"})
+            chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
             final = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [], "usage": {
                 "prompt_tokens": total - 1, "completion_tokens": 1, "total_tokens": total}}
             body = "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: " + json.dumps(final) + "\n\ndata: [DONE]\n\n"
@@ -175,8 +185,8 @@ class UsageApiTests(unittest.TestCase):
             response, report = self.request(model, enabled=False)
             self.assertIn("你好", response.text)
             self.assertNotIn("内部规划", response.text)
-            self.assertEqual(len(requests), 2)
-            self.assertEqual(report, {"total_token": 40, "search_count": 0})
+            self.assertEqual(len(requests), 4)
+            self.assertEqual(report, {"total_token": 70, "search_count": 0})
         finally:
             asyncio.run(async_client.aclose())
 

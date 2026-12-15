@@ -15,6 +15,7 @@ from luxiango_agents.graph import ChatGraph
 from luxiango_agents.main import create_app
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.schemas import ChatRequest
+from stage_fixtures import fixed_handoff
 
 
 def settings(**overrides):
@@ -119,12 +120,14 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 class PlannerModel(FakeListChatModel):
     def bind_tools(self, tools, **kwargs):
-        return self
+        handoff = fixed_handoff(tools)
+        return handoff if handoff is not None else self
 
 
 class ToolPlannerModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, **kwargs):
-        return self
+        handoff = fixed_handoff(tools)
+        return handoff if handoff is not None else self
 
 
 class GraphTests(unittest.IsolatedAsyncioTestCase):

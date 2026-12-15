@@ -8,18 +8,24 @@ Agent 根据完整上下文识别不确定点：只要拿不准、缺信息、�
 
 ```mermaid
 flowchart TD
-    PLAN[Agent 理解上下文] --> DECISION{结构化工具决策}
+    ANALYZE[分析 Agent] --> PLAN[规划 Agent]
+    ANALYZE -->|需要确认| VALIDATE[校验通用卡片契约]
+    PLAN --> DECISION{结构化工具决策}
     DECISION -->|request_human_input| VALIDATE[校验通用卡片契约]
     VALIDATE -->|有效| PAUSE[LangGraph interrupt]
     VALIDATE -->|无效| REPAIR[返回格式问题，Agent 在预算内修正]
-    REPAIR --> PLAN
+    REPAIR --> ORIGINAL[发起问题的原角色]
+    ORIGINAL --> VALIDATE
     PAUSE --> UI[分步卡片：一次一项、上一步、下一步]
     UI -->|提交 values| RESUME[校验已保存卡片并恢复]
-    RESUME --> PLAN
+    RESUME --> ANALYZE
     DECISION -->|业务工具| TOOL[执行交通或搜索查询]
     TOOL -->|需要澄清或参数无效| PLAN
-    TOOL -->|结果足够| ANSWER[回复]
-    DECISION -->|直接回答| ANSWER
+    TOOL -->|结果足够| INTEGRATE[整合 Agent]
+    DECISION -->|无需查询| INTEGRATE
+    INTEGRATE -->|需补查| PLAN
+    INTEGRATE -->|需要确认| VALIDATE
+    INTEGRATE --> ANSWER[回答 Agent]
     ANSWER -->|仍有待确认问题| VALIDATE
 ```
 
@@ -43,7 +49,7 @@ flowchart TD
 
 上例只是模型输出示例，不是内置模板。字段、标签、必填要求、默认值及选项都按本次需要生成。可以只问一个集合地点，也可以不发卡片；不固定要求预算、偏好或日期。
 
-规划和最终回复阶段都遵循这一要求。最终阶段只开放 `request_human_input`，新发现不确定性时返回图的通用校验与暂停节点，不能只输出“请补充”或“未核实”就结束；确认后恢复到 Agent 继续判断。信息已经足够可靠时仍可直接回答，不重复询问已确认且未变化的内容。明确的服务未配置和运行故障仍按运行状态或错误处理，不通过卡片索取密钥，也不让用户为臆测的事实背书。
+分析、规划、整合、回答四个 Agent 都遵循这一要求。回答阶段只开放 `request_human_input`，新发现不确定性时返回图的通用校验与暂停节点，不能只输出“请补充”或“未核实”就结束；确认后从分析重新判断需求，清除旧分析和整合摘要，保留工具记录及已有证据。卡片格式错误由发起角色修正。信息已经足够可靠时仍可直接回答，不重复询问已确认且未变化的内容。明确的服务未配置和运行故障仍按运行状态或错误处理，不通过卡片索取密钥，也不让用户为臆测的事实背书。角色分工与交接见 [四 Agent 工作流](AGENT_WORKFLOW.md)。
 
 ## 通用协议与校验
 
@@ -61,7 +67,7 @@ flowchart TD
 
 同批出现人机交互和业务调用时，先暂停，其他业务调用不执行；恢复后用未执行说明补齐工具消息配对，让 Agent 重新决定。取消不再调用模型或外部服务。凭据一次性、默认十五分钟过期；表单校验失败不消费凭据，可修正重交。
 
-预算以每次发送或有效的人机补充为一轮：`MAX_TOOL_CALLS=4` 只统计实际执行的业务工具，人机确认、被跳过及参数校验未通过的调用不扣此额度；`MAX_PLANNING_STEPS=12` 单独限制模型在一次请求内的连续规划和格式修正。用户补充后刷新业务、规划与搜索的本轮预算，防止正常的多次确认积累触发限额。真实查询循环仍返回 `TOOL_LIMIT`，异常规划循环返回 `PLANNING_LIMIT`；上下文、超时和暂停容量限制继续生效。
+预算以每次发送或有效的人机补充为一轮：`MAX_TOOL_CALLS=4` 只统计实际执行的业务工具，人机确认、交接、被跳过及参数校验未通过的调用不扣此额度；`MAX_PLANNING_STEPS=12` 分别限制四个角色在一次请求内的调用次数和格式修正，不把正常四阶段调用合计成四次规划。用户补充后刷新各角色、业务与搜索的本轮预算，防止正常的多次确认积累触发限额。真实查询循环仍返回 `TOOL_LIMIT`，角色调用或异常修复循环返回 `PLANNING_LIMIT`；上下文、超时和暂停容量限制继续生效。
 
 ## 验证与运行
 

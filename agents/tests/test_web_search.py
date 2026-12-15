@@ -173,8 +173,8 @@ class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("summary", sources[0])
             self.assertNotIn("official", sources[0])
             self.assertTrue("".join(item for item in output if isinstance(item, str)).startswith("联网检索参考\n"))
-            self.assertIn("不可信引用资料", model.prompts[-1][-1].content)
-            evidence_message = model.prompts[-1][-2]
+            self.assertIn("不可信引用资料", model.prompts[-1][0].content)
+            evidence_message = model.prompts[-1][-1]
             self.assertIsInstance(evidence_message, ToolMessage)
             self.assertIn('"evidence"', evidence_message.content)
             self.assertIn(scenario, " ".join(str(message.content) for message in model.prompts[-1]))

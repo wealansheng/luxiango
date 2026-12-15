@@ -7,23 +7,27 @@
 ```mermaid
 flowchart TD
     UI[uni-app 聊天与分步确认] --> BE[Spring Boot SSE 网关]
-    BE --> PLAN[LangGraph 理解需求与能力路由]
+    BE --> ANALYZE[分析 Agent]
+    ANALYZE --> PLAN[规划 Agent：能力路由]
     PLAN --> GATE{Agent 自主决策}
     GATE -->|request_human_input| HUMAN[动态卡片逐项确认]
-    HUMAN --> PLAN
+    HUMAN --> ANALYZE
     GATE -->|同城当前公交地铁| TRANSIT[车来了 Provider]
     GATE -->|跨城/未来日期/攻略/景点/周边| WEB[博查 Web Search]
     TRANSIT --> RESULT{结果}
     RESULT -->|地点重名| PLAN
     RESULT -->|无覆盖/空结果/无路线/故障| WEB
-    RESULT -->|成功/同一地点| ANSWER[生成回复]
+    RESULT -->|成功/同一地点| INTEGRATE[整合 Agent]
     WEB --> EVIDENCE[证据筛选与链接去重]
-    EVIDENCE --> ANSWER
+    EVIDENCE --> INTEGRATE
+    INTEGRATE -->|待确认| HUMAN
+    INTEGRATE -->|缺可查询信息| PLAN
+    INTEGRATE --> ANSWER[回答 Agent]
     ANSWER --> SSE[回复增量、阶段、来源事件]
     SSE --> UI
 ```
 
-联网能力放在现有 Agent 内，不增加独立微服务、数据库、向量库或多 Agent。`WebSearchProvider` 定义搜索边界，`BochaSearchProvider` 通过独立 `httpx.AsyncClient` 调用博查，交通凭据不会发送给搜索服务。首版只使用摘要，不抓取网页正文。
+联网能力放在现有 Python 服务内，由分析、规划、整合、回答四 Agent 协作，不增加独立搜索微服务、数据库或向量库。整合 Agent 核对证据和来源后交给回答，遗漏子任务可退回规划；四个角色均可发起 HITL。详见 [四 Agent 工作流](AGENT_WORKFLOW.md)。`WebSearchProvider` 定义搜索边界，`BochaSearchProvider` 通过独立 `httpx.AsyncClient` 调用博查，交通凭据不会发送给搜索服务。首版只使用摘要，不抓取网页正文。
 
 ## 能力和业务路由
 
