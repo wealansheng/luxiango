@@ -14,6 +14,7 @@ from starlette.background import BackgroundTask
 from .config import Settings
 from .errors import ChatError
 from .graph import ChatGraph
+from .graph.human import InputRequired
 from .providers.chelaile import ChelaileProvider
 from .schemas import ChatRequest
 from .tools import create_tools
@@ -104,7 +105,12 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                             if await request.is_disconnected():
                                 return
                             emitted = True
-                            yield event("answer_delta", {"content": delta})
+                            if isinstance(delta, InputRequired):
+                                yield event("answer_delta", {"content": delta.question})
+                                yield event("input_required", {"question": delta.question, "fields": delta.fields,
+                                                               "resume_token": delta.resume_token, "card": delta.card})
+                            else:
+                                yield event("answer_delta", {"content": delta})
                 if not emitted:
                     raise ChatError("MODEL_UNAVAILABLE", "模型未返回有效文本，请重试。")
                 yield event("done", {})

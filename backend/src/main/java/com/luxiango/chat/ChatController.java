@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -123,6 +124,7 @@ public class ChatController {
                     var data = json.readTree(frame.data());
                     boolean valid = data != null && data.isObject() && switch (frame.event()) {
                         case "answer_delta" -> data.has("content") && data.get("content").isString();
+                        case "input_required" -> validInputRequired(data);
                         case "done" -> data.isEmpty();
                         case "error" -> data.has("code") && data.get("code").isString()
                                 && data.has("message") && data.get("message").isString();
@@ -131,6 +133,13 @@ public class ChatController {
                     if (!valid) throw new IllegalArgumentException();
                     // Rebuild only public fields; never forward extra internal payloads.
                     if (frame.event().equals("answer_delta")) emit(response, "answer_delta", Map.of("content", data.get("content").asString()));
+                    else if (frame.event().equals("input_required")) {
+                        var output = new java.util.LinkedHashMap<String, Object>();
+                        output.put("question", data.get("question").asString()); output.put("fields", data.get("fields"));
+                        output.put("resume_token", data.get("resume_token").asString());
+                        if (data.has("card")) output.put("card", HumanInputContracts.publicCard(data.get("card")));
+                        emit(response, "input_required", output);
+                    }
                     else if (frame.event().equals("done")) { emit(response, "done", Map.of()); return; }
                     else { emit(response, "error", Map.of("code", data.get("code").asString(), "message", data.get("message").asString())); return; }
                 } catch (RuntimeException invalid) {
@@ -141,6 +150,18 @@ public class ChatController {
             reader.cancel(true);
             input.close();
         }
+    }
+
+    private boolean validInputRequired(JsonNode data) {
+        if (!data.has("question") || !data.get("question").isString()
+                || !data.has("resume_token") || !data.get("resume_token").isString()
+                || !data.get("resume_token").asString().matches("[A-Za-z0-9_-]{43}")
+                || !data.has("fields") || !data.get("fields").isArray()
+                || data.get("fields").isEmpty() || data.get("fields").size() > 3) return false;
+        for (var field : data.get("fields")) {
+            if (!field.isString() || !Set.of("city", "origin", "destination").contains(field.asString())) return false;
+        }
+        return true;
     }
 
     private void error(HttpServletResponse response, int status, String code, String message) throws IOException {

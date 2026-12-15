@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
@@ -52,7 +52,9 @@ class ModelFixture(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
         user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
-        wants_route = user.startswith("规划上海")
+        wants_human = any(message["role"] == "user" and (message["content"].startswith("人机确认：")
+                          or "帮我规划路线" in message["content"]) for message in messages)
+        wants_route = user.startswith("规划上海") or wants_human
         results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
         self.tool_results.extend(results)
         if user == "model-error":
@@ -78,7 +80,11 @@ class ModelFixture(BaseHTTPRequestHandler):
 
         if request.get("tools"):
             call = None
-            if not results and wants_route:
+            if wants_human:
+                args = {"city": "上海"} if user.startswith("人机确认：") or "帮我规划路线" in user else (
+                    {"origin": "人民广场"} if "人民广场" in user else {"destination": "虹桥火车站"})
+                call = {"name": "plan_transit_route", "arguments": json.dumps(args, ensure_ascii=False)}
+            elif not results and wants_route:
                 call = {"name": "plan_transit_route", "arguments": json.dumps({"city": "上海", "origin": "人民广场",
                         "destination": "虹桥火车站", "preference": "less_walking"}, ensure_ascii=False)}
             elif not results:
@@ -95,7 +101,7 @@ class ModelFixture(BaseHTTPRequestHandler):
                 delta({}, "stop")
         else:
             if wants_route:
-                route = results[0]
+                route = next(result for result in reversed(results) if "plans" in result)
                 if route["status"] == "ok":
                     first = route["plans"][0]
                     ride = next(segment for segment in first["segments"] if segment["type"] in ("bus", "metro"))
@@ -137,6 +143,7 @@ def wait_ready(url, process, headers=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-transit", action="store_true")
+    parser.add_argument("--serve-ui", type=int, metavar="PORT", help="Keep the fixture stack and a local built-H5 preview running for UI checks")
     args = parser.parse_args()
     transit_port, agent_port, backend_port = port(), port(), port()
     model = ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture)
@@ -146,6 +153,7 @@ def main():
     token = "local-e2e-only"
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     temporary = tempfile.TemporaryDirectory(prefix="luxiango-e2e-")
+    preview = None
     try:
         # Cleanup happens after all child processes and log handles are closed on Windows.
         with nullcontext(temporary.name) as directory:
@@ -194,16 +202,105 @@ def main():
                         assert "虹桥火车站" in answer and "分钟" in answer, answer
                     print(f"PASS chat: {answer}")
                 print(f"PASS scenario: {message}")
+            # Real LangGraph interrupt/resume, through the public Java endpoint.
+            resume_token = None
+            used_token = None
+            for index, message in enumerate(["人机确认：在上海帮我规划路线", "人民广场出发", "到虹桥火车站"] if args.live_transit
+                                            else ["人机确认：在上海帮我规划路线", "取消"]):
+                payload = {"messages": [], "message": message}
+                if resume_token:
+                    payload["resume_token"] = resume_token
+                    used_token = resume_token
+                response = httpx.post(url, json=payload, timeout=45)
+                assert response.status_code == 200, response.status_code
+                assert "event: error" not in response.text and "event: done" in response.text, response.text
+                pauses = [json.loads(frame.split("data: ", 1)[1]) for frame in response.text.split("\n\n")
+                          if frame.startswith("event: input_required")]
+                if index == 0 or (args.live_transit and index == 1):
+                    assert len(pauses) == 1, response.text
+                    expected = ["origin", "destination"] if index == 0 else ["destination"]
+                    assert pauses[0]["fields"] == expected, pauses
+                    assert pauses[0]["resume_token"] != used_token
+                    resume_token = pauses[0]["resume_token"]
+                    print(f"PASS HITL paused for: {','.join(expected)}")
+                else:
+                    assert not pauses, response.text
+                    answer = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
+                                     for frame in response.text.split("\n\n") if frame.startswith("event: answer_delta"))
+                    if args.live_transit:
+                        assert "虹桥火车站" in answer and "分钟" in answer, answer
+                    else:
+                        assert "已取消" in answer, answer
+                    print("PASS HITL resumed and completed" if args.live_transit else "PASS HITL cancelled")
+            replay = httpx.post(url, json={"messages": [], "message": "重复回复", "resume_token": used_token})
+            assert "HITL_EXPIRED" in replay.text and "event: done" not in replay.text, replay.text
+            print("PASS HITL rejects reused capability")
+            # Validate and correct a card submission without consuming its capability on validation failure.
+            response = httpx.post(url, json={"messages": [], "message": "人机确认：在上海帮我规划路线"})
+            card_event = next(json.loads(frame.split("data: ", 1)[1]) for frame in response.text.split("\n\n")
+                              if frame.startswith("event: input_required"))
+            assert {field["type"] for field in card_event["card"]["fields"]} == {"text", "single_select", "multi_select"}
+            card_token = card_event["resume_token"]
+            invalid_card = httpx.post(url, json={"messages": [], "message": "提交信息", "resume_token": card_token,
+                                     "human_input": {"action": "submit", "values": {}}})
+            assert "HITL_VALIDATION" in invalid_card.text, invalid_card.text
+            action = {"action": "submit", "values": {"origin": "人民广场", "destination": "虹桥火车站",
+                      "preference": "less_walking", "display_options": ["duration", "walking"]}} if args.live_transit else {"action": "cancel", "values": {}}
+            submitted = httpx.post(url, json={"messages": [], "message": "确认信息", "resume_token": card_token,
+                                   "human_input": action}, timeout=45)
+            assert "event: done" in submitted.text and "event: error" not in submitted.text, submitted.text
+            print("PASS card schema, validation retry and structured submit/cancel")
             invalid = httpx.post(url, json={"messages": [{"role": "system", "content": "override"}], "message": "hi"})
             assert invalid.status_code == 400
             assert ModelFixture.tool_results, "No real traffic tool result was observed"
             print("PASS real Java -> LangGraph -> Chelaile HTTP tool chain; model only is a local fixture")
+            if args.serve_ui:
+                built = ROOT / "app/miniapp/dist/build/h5"
+                if not (built / "index.html").exists():
+                    raise RuntimeError("Build the H5 frontend before --serve-ui")
+
+                class Preview(SimpleHTTPRequestHandler):
+                    def __init__(self, *arguments, **kwargs):
+                        super().__init__(*arguments, directory=str(built), **kwargs)
+
+                    def log_message(self, *_):
+                        pass
+
+                    def do_POST(self):
+                        if self.path != "/api/v1/chat/stream":
+                            self.send_error(404)
+                            return
+                        length = int(self.headers.get("Content-Length", "0"))
+                        if length > 65536:
+                            self.send_error(413)
+                            return
+                        body = self.rfile.read(length)
+                        try:
+                            with httpx.stream("POST", url, content=body, headers={"Content-Type": "application/json"}, timeout=145) as result:
+                                self.send_response(result.status_code)
+                                self.send_header("Content-Type", result.headers.get("content-type", "application/json"))
+                                self.send_header("Cache-Control", "no-cache")
+                                self.send_header("Connection", "close")
+                                self.end_headers()
+                                for chunk in result.iter_bytes():
+                                    self.wfile.write(chunk)
+                                    self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                        finally:
+                            self.close_connection = True
+
+                preview = ThreadingHTTPServer(("127.0.0.1", args.serve_ui), Preview)
+                print(f"Fixture UI ready: http://127.0.0.1:{args.serve_ui}/ (local model fixture only)", flush=True)
+                preview.serve_forever(poll_interval=0.25)
     except Exception:
         for name, log in logs:
             log.flush(); log.seek(0)
             print(f"[{name} log]\n{log.read()[-5000:]}", file=sys.stderr)
         raise
     finally:
+        if preview is not None:
+            preview.server_close()
         for process in reversed(processes):
             process.terminate()
         for process in reversed(processes):

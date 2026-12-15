@@ -1,4 +1,5 @@
 import type { ChatEvent } from '../types/chat';
+import { parseHumanCard } from './human';
 
 /** Incremental strict UTF-8 decoder, also available in runtimes without TextDecoder. */
 export class Utf8Decoder {
@@ -83,6 +84,12 @@ export class SseParser {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('回复格式异常。');
     if (this.event === 'answer_delta' && typeof value.content === 'string') {
       this.emit({ type: 'answer_delta', content: value.content });
+    } else if (this.event === 'input_required' && typeof value.question === 'string'
+      && typeof value.resume_token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value.resume_token)
+      && Array.isArray(value.fields) && value.fields.length > 0 && value.fields.length <= 3
+      && value.fields.every((field: unknown) => typeof field === 'string' && ['city', 'origin', 'destination'].includes(field))) {
+      this.emit({ type: 'input_required', question: value.question, fields: value.fields, resume_token: value.resume_token,
+        ...(value.card === undefined ? {} : { card: parseHumanCard(value.card) }) });
     } else if (this.event === 'done' && Object.keys(value).length === 0) {
       this.emit({ type: 'done' });
     } else if (this.event === 'error' && typeof value.code === 'string' && typeof value.message === 'string') {

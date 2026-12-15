@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage
 from luxiango_agents.config import Settings
 from luxiango_agents.errors import ChatError
 from luxiango_agents.graph import ChatGraph
+from luxiango_agents.graph.human import InputRequired
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.schemas import ChatRequest
 from luxiango_agents.tools import create_tools
@@ -155,8 +156,10 @@ class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
              "id": "extra", "type": "tool_call"}]), AIMessage(content="请确认是哪个人民广场？")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            answer = "".join([part async for part in graph.stream(ChatRequest(messages=[], message="规划路线"))])
-        self.assertIn("请确认", answer)
+            output = [part async for part in graph.stream(ChatRequest(messages=[], message="规划路线"))]
+        self.assertEqual(len(output), 1)
+        self.assertIsInstance(output[0], InputRequired)
+        self.assertIn("请确认", output[0].question)
         self.assertFalse(any(call.url.path == "/v1/transit/plan" for call in fixture.calls))
         self.assertFalse(any(call.url.params.get("keyword") == "must-not-run" for call in fixture.calls))
 

@@ -37,7 +37,18 @@ class ChatIntegrationTest {
                 } else {
                     exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
                     exchange.sendResponseHeaders(200, 0);
-                    String events = request.contains("malformed") ? "event: internal\ndata: {}\n\n"
+                    String card = """
+                            {"title":"出行信息","submit_label":"提交","cancel_label":"取消","private":"secret","fields":[
+                            {"key":"origin","type":"text","label":"起点","required":true,"default":"","max_length":100},
+                            {"key":"preference","type":"single_select","label":"偏好","required":true,"default":"recommended","options":[{"value":"recommended","label":"推荐","private":"secret"}]},
+                            {"key":"display_options","type":"multi_select","label":"展示","required":false,"default":[],"options":[{"value":"walking","label":"步行"}]}]}
+                            """.replace("\n", "");
+                    String events = request.contains("human-card") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
+                            + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"card\":" + card + "}\n\nevent: done\ndata: {}\n\n"
+                            : request.contains("human-input") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
+                            + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"thread_id\":\"private\"}\n\n"
+                            + "event: done\ndata: {}\n\n"
+                            : request.contains("malformed") ? "event: internal\ndata: {}\n\n"
                             : "event: answer_delta\r\ndata: {\"content\":\"上海🚍\",\"internal\":\"private\"}\r\n\r\n"
                             + (request.contains("disconnect") ? "" : "event: done\ndata: {}\n\n");
                     for (byte value : events.getBytes(StandardCharsets.UTF_8)) {
@@ -105,5 +116,41 @@ class ChatIntegrationTest {
 
     @Test void limitsBodyBeforeParsingJson() throws Exception {
         assertEquals(413, post("x".repeat(65537)).statusCode());
+    }
+
+    @Test void forwardsHumanInputWithoutExposingGraphThread() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"human-input\"}");
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("event: input_required"));
+        assertTrue(response.body().contains("resume_token"));
+        assertTrue(response.body().contains("event: done"));
+        assertFalse(response.body().contains("thread_id"));
+        assertFalse(response.body().contains("private"));
+    }
+
+    @Test void validatesResumeCapabilityFormat() throws Exception {
+        int before = CALLS.get();
+        assertEquals(400, post("{\"messages\":[],\"message\":\"hi\",\"resume_token\":\"bad\"}").statusCode());
+        assertEquals(before, CALLS.get());
+        assertEquals(200, post("{\"messages\":[],\"message\":\"hi\",\"resume_token\":\"" + "a".repeat(43) + "\"}").statusCode());
+    }
+
+    @Test void forwardsWhitelistedCardControlsAndStructuredSubmission() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"human-card\"}");
+        assertTrue(response.body().contains("single_select"));
+        assertTrue(response.body().contains("multi_select"));
+        assertFalse(response.body().contains("secret"));
+        assertFalse(response.body().contains("private"));
+        var submitted = post("{\"messages\":[],\"message\":\"submit\",\"resume_token\":\"" + "a".repeat(43)
+                + "\",\"human_input\":{\"action\":\"submit\",\"values\":{\"origin\":\"人民广场\",\"display_options\":[\"walking\"]}}}");
+        assertEquals(200, submitted.statusCode());
+    }
+
+    @Test void rejectsInvalidStructuredSubmissionsBeforeCallingAgent() throws Exception {
+        int before = CALLS.get();
+        assertEquals(400, post("{\"messages\":[],\"message\":\"submit\",\"human_input\":{\"action\":\"submit\",\"values\":{}}}").statusCode());
+        assertEquals(400, post("{\"messages\":[],\"message\":\"submit\",\"resume_token\":\"" + "a".repeat(43)
+                + "\",\"human_input\":{\"action\":\"unknown\",\"values\":{}}}").statusCode());
+        assertEquals(before, CALLS.get());
     }
 }

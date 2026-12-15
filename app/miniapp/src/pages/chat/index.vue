@@ -3,21 +3,23 @@ import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { onHide, onUnload } from '@dcloudio/uni-app';
 import { ChatSession } from '../../api/session';
 import { openChatStream } from '../../platform/stream';
+import HumanInputCard from '../../components/HumanInputCard.vue';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
-const bottom = ref('chat-bottom-0');
-let scrollVersion = 0;
+const bottom = ref('');
 const canSend = computed(() => !!draft.value.trim() && !session.busy);
+const waitingLabel = computed(() => session.waitingFields.map(field => ({ city: '城市', origin: '起点', destination: '终点' }[field])).join('、'));
 const suggestions = ['查询上海 71 路公交', '人民广场有哪些站点？', '支持查询哪些城市？'];
 
 function send(text = draft.value) {
   if (session.send(text)) draft.value = '';
 }
 function newChat() { session.reset(); draft.value = ''; }
-watch(() => session.turns.map(turn => `${turn.assistant}${turn.status}`).join(''), async () => {
-  bottom.value = `chat-bottom-${++scrollVersion}`;
+watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}`).join(''), session.humanInput?.resume_token], async () => {
+  bottom.value = '';
   await nextTick();
+  bottom.value = 'chat-bottom';
 });
 onHide(() => session.dispose());
 onUnload(() => session.dispose());
@@ -64,12 +66,13 @@ onUnload(() => session.dispose());
           </view>
         </view>
       </view>
-      <view :id="bottom" class="scroll-anchor" />
+      <view id="chat-bottom" class="scroll-anchor" />
     </scroll-view>
 
     <view class="composer-area">
+      <HumanInputCard v-if="session.humanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event)" @cancel="session.cancelHuman()" />
       <view class="composer-label">
-        <text>聊聊你的出行</text><text v-if="session.busy" class="composer-status">回复中…</text>
+        <text>{{ waitingLabel ? `请补充${waitingLabel}` : '聊聊你的出行' }}</text><text v-if="session.busy" class="composer-status">回复中…</text>
         <!-- #ifdef MP-WEIXIN -->
         <button v-else class="reset-mini" aria-label="开始新对话" @tap="newChat">新对话 ＋</button>
         <!-- #endif -->

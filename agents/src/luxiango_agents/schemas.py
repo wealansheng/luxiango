@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .config import Settings
 
@@ -18,10 +18,36 @@ class HistoryMessage(BaseModel):
         return value
 
 
+class HumanSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["submit", "cancel"]
+    values: dict[str, str | list[str]] = Field(default_factory=dict)
+
+    @field_validator("values")
+    @classmethod
+    def bounded(cls, values):
+        if len(values) > 8:
+            raise ValueError("too many values")
+        for key, value in values.items():
+            if len(key) > 40 or (isinstance(value, str) and len(value) > 160):
+                raise ValueError("value too long")
+            if isinstance(value, list) and (len(value) > 4 or any(len(item) > 40 for item in value)):
+                raise ValueError("invalid selections")
+        return values
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     messages: list[HistoryMessage]
     message: str = Field(min_length=1)
+    resume_token: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+    human_input: HumanSubmission | None = None
+
+    @model_validator(mode="after")
+    def requires_resume(self):
+        if self.human_input is not None and self.resume_token is None:
+            raise ValueError("human_input requires resume_token")
+        return self
 
     @field_validator("message")
     @classmethod

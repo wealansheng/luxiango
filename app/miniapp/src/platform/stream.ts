@@ -25,7 +25,7 @@ function reader(callbacks: StreamCallbacks) {
   const decoder = new Utf8Decoder();
   const parser = new SseParser(event => {
     if (terminal || failed) return;
-    if (event.type !== 'answer_delta') terminal = true;
+    if (event.type === 'done' || event.type === 'error') terminal = true;
     callbacks.onEvent(event);
   });
   return {

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     max_tool_calls: int = Field(4, ge=1, le=20)
     max_output_tokens: int = Field(1024, ge=1)
     max_concurrent_requests: int = Field(8, ge=1)
+    max_pending_inputs: int = Field(128, ge=1, le=10000)
+    human_input_ttl_seconds: float = Field(900, gt=0)
     request_timeout_seconds: float = Field(120, gt=0)
     provider_timeout_seconds: float = Field(20, gt=0)
 

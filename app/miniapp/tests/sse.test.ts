@@ -54,3 +54,13 @@ test('SSE supports multiple data lines and bounded frames', () => {
   assert.deepEqual(events, [{ type: 'answer_delta', content: 'hi' }]);
   assert.throws(() => new SseParser(() => undefined).push('x'.repeat(131073)));
 });
+
+test('input_required is parsed with its resume capability before done', () => {
+  const events: ChatEvent[] = [];
+  const parser = new SseParser(event => events.push(event));
+  const token = 'a'.repeat(43);
+  parser.push(`event: input_required\ndata: ${JSON.stringify({ question: '请补充起点', fields: ['origin'], resume_token: token })}\n\nevent: done\ndata: {}\n\n`);
+  parser.finish();
+  assert.deepEqual(events, [{ type: 'input_required', question: '请补充起点', fields: ['origin'], resume_token: token }, { type: 'done' }]);
+  assert.throws(() => new SseParser(() => undefined).push('event: input_required\ndata: {"question":"?","fields":["secret"],"resume_token":"bad"}\n\n'));
+});

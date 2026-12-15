@@ -19,9 +19,9 @@ class SearchInput(BaseModel):
 
 class RouteInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    city: str = Field(min_length=1, max_length=40, pattern=r"\S", description="用户明确提供或本轮历史已确认的城市中文名；禁止猜测城市")
-    origin: str = Field(min_length=1, max_length=100, pattern=r"\S", description="用户的起点名称或地址；不传坐标")
-    destination: str = Field(min_length=1, max_length=100, pattern=r"\S", description="用户的终点名称或地址；不传坐标")
+    city: str = Field(default="", max_length=40, description="用户已明确的城市中文名；未知时留空，由人机交互收集，禁止猜测")
+    origin: str = Field(default="", max_length=100, description="用户已明确的起点名称或地址；未知时留空，不传坐标")
+    destination: str = Field(default="", max_length=100, description="用户已明确的终点名称或地址；未知时留空，不传坐标")
     preference: Literal["recommended", "fewer_transfers", "less_walking", "fastest"] = Field(
         default="recommended", description="推荐、少换乘、少步行，或按已返回候选的耗时排序")
     origin_address: str = Field(default="", max_length=160, description="用户确认的起点候选地址，用于同名地点消歧；未确认时留空")
@@ -40,11 +40,12 @@ def create_tools(provider: ChelaileProvider):
         return await provider.search(city_id, keyword)
 
     @tool(args_schema=RouteInput)
-    async def plan_transit_route(city: str, origin: str, destination: str, preference: str = "recommended",
+    async def plan_transit_route(city: str = "", origin: str = "", destination: str = "", preference: str = "recommended",
                                  origin_address: str = "", destination_address: str = "") -> dict:
         """规划当前出发、同城公交和地铁路线。自动核验城市、搜索起终点、取得 GCJ-02 坐标后查询真实路线。
 
-        起终点和城市齐全时优先直接调用此工具，不需要先调用城市/搜索工具。同名地点返回候选，必须等用户确认。
+        用户要求规划时直接调用，即使缺少城市、起点或终点也要调用并将未知字段留空；图会暂停等待人类补充。
+        不需要先调用城市/搜索工具。同名地点会暂停并等待用户确认，不得猜测地点或坐标。
         返回最多三条方案，含耗时秒数、步行米数、换乘次数、线路和上下车站。不支持未来时刻或实时到站保证。
         """
         return await provider.plan_route(city, origin, destination, preference, origin_address, destination_address)

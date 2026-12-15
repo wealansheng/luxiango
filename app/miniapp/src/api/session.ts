@@ -1,4 +1,5 @@
-import type { ChatTransport, Message, StreamHandle } from '../types/chat';
+import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, StreamHandle } from '../types/chat';
+import { cardFor, humanSummary, submittedValues, validateValues } from './human';
 
 export interface Turn {
   id: number;
@@ -7,12 +8,18 @@ export interface Turn {
   status: 'streaming' | 'complete' | 'failed';
   error: string;
   history: Message[];
+  resumeToken?: string;
+  humanSubmission?: HumanSubmission;
 }
 
-/** Request-local state: failed and unfinished turns never enter the next prompt. */
+/** Page-local history and opaque resume capabilities; failed turns stay out of prompts. */
 export class ChatSession {
   turns: Turn[] = [];
   busy = false;
+  waitingFields: string[] = [];
+  humanInput: HumanRequest | null = null;
+  humanError = '';
+  private pendingResumeToken: string | undefined;
   private sequence = 0;
   private generation = 0;
   private activeId: number | null = null;
@@ -21,12 +28,31 @@ export class ChatSession {
   constructor(private readonly transport: ChatTransport) {}
 
   send(text: string): boolean {
+    return this.sendTurn(text);
+  }
+
+  submitHuman(values: HumanValues): boolean {
+    if (this.busy || !this.humanInput || !this.pendingResumeToken) return false;
+    const card = cardFor(this.humanInput);
+    const errors = validateValues(card, values);
+    if (Object.keys(errors).length) { this.humanError = Object.values(errors)[0]; return false; }
+    const submitted = submittedValues(card, values);
+    return this.sendTurn(humanSummary(card, submitted), this.humanInput.card ? { action: 'submit', values: submitted } : undefined);
+  }
+
+  cancelHuman(): boolean {
+    if (this.busy || !this.humanInput || !this.pendingResumeToken) return false;
+    return this.sendTurn('取消规划', this.humanInput.card ? { action: 'cancel', values: {} } : undefined);
+  }
+
+  private sendTurn(text: string, submission?: HumanSubmission): boolean {
     if (this.busy || !text.trim()) return false;
     const history: Message[] = this.turns.filter(turn => turn.status === 'complete').flatMap(turn => [
       { role: 'user' as const, content: turn.user },
       { role: 'assistant' as const, content: turn.assistant },
     ]);
-    const turn: Turn = { id: ++this.sequence, user: text.trim(), assistant: '', status: 'streaming', error: '', history };
+    const turn: Turn = { id: ++this.sequence, user: text.trim(), assistant: '', status: 'streaming', error: '', history,
+      resumeToken: this.pendingResumeToken, humanSubmission: submission };
     this.turns.push(turn);
     this.run(turn.id);
     return true;
@@ -40,6 +66,10 @@ export class ChatSession {
   reset(): void {
     this.dispose();
     this.turns = [];
+    this.pendingResumeToken = undefined;
+    this.waitingFields = [];
+    this.humanInput = null;
+    this.humanError = '';
   }
 
   dispose(): void {
@@ -63,21 +93,54 @@ export class ChatSession {
     turn.status = 'streaming';
     this.busy = true;
     this.activeId = id;
+    const previousInput = this.humanInput;
+    let nextInput = false;
+    this.pendingResumeToken = undefined;
+    this.humanError = '';
+    if (!turn.resumeToken) { this.waitingFields = []; this.humanInput = null; }
     const fail = (message: string) => {
       if (this.activeId !== id || this.generation !== generation) return;
       turn.status = 'failed';
       turn.error = message;
       this.busy = false;
       this.activeId = null;
+      if (previousInput && this.humanInput === previousInput && !this.pendingResumeToken) {
+        this.pendingResumeToken = previousInput.resume_token;
+        this.waitingFields = [...previousInput.fields];
+      }
     };
     try {
-      this.handle = this.transport({ messages: turn.history, message: turn.user }, {
+      this.handle = this.transport({ messages: turn.history, message: turn.user,
+        ...(turn.resumeToken ? { resume_token: turn.resumeToken } : {}),
+        ...(turn.humanSubmission ? { human_input: turn.humanSubmission } : {}) }, {
         onEvent: event => {
           if (this.activeId !== id || this.generation !== generation) return;
           if (event.type === 'answer_delta') turn.assistant += event.content;
-          else if (event.type === 'error') fail(event.message);
+          else if (event.type === 'input_required') {
+            this.pendingResumeToken = event.resume_token;
+            this.waitingFields = [...event.fields];
+            this.humanInput = { question: event.question, fields: event.fields, resume_token: event.resume_token, card: event.card };
+            nextInput = true;
+          } else if (event.type === 'error') {
+            if (event.code === 'HITL_VALIDATION' && previousInput) {
+              this.humanInput = previousInput;
+              this.pendingResumeToken = previousInput.resume_token;
+              this.waitingFields = [...previousInput.fields];
+              this.humanError = event.message;
+            } else if (turn.resumeToken || event.code === 'HITL_EXPIRED') {
+              turn.resumeToken = undefined;
+              turn.humanSubmission = undefined;
+              this.pendingResumeToken = undefined;
+              this.waitingFields = [];
+              this.humanInput = null;
+            }
+            fail(event.message);
+          }
           else if (!turn.assistant) fail('没有收到有效回复，请重试。');
-          else { turn.status = 'complete'; this.busy = false; this.activeId = null; }
+          else {
+            turn.status = 'complete'; this.busy = false; this.activeId = null;
+            if (!nextInput) { this.humanInput = null; this.waitingFields = []; this.pendingResumeToken = undefined; }
+          }
         },
         onError: error => fail(error.message),
       });
