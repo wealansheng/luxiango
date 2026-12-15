@@ -79,7 +79,8 @@ class ModelFixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode())
             self.wfile.flush()
 
-        if request.get("tools"):
+        # 最终回复阶段也绑定 HITL 工具；只有出现其他业务工具时才是规划阶段。
+        if any(item["function"]["name"] != "request_human_input" for item in request.get("tools", [])):
             call = None
             if wants_web:
                 call = {"name": "search_travel", "arguments": json.dumps({"topic": "guide", "city": "上海", "query": user}, ensure_ascii=False)}
@@ -117,6 +118,13 @@ class ModelFixture(BaseHTTPRequestHandler):
             else:
                 delta({"role": "assistant", "content": "PRIVATE PLANNING"})
                 delta({}, "stop")
+        elif wants_web and "无结果" in user:
+            args = {"question": "未找到可核实的信息，请补充更具体的目的地。", "card": {
+                "title": "确认查询信息", "fields": [{"key": "destination_hint", "type": "text", "label": "具体目的地",
+                "required": True, "default": "", "max_length": 100}]}}
+            delta({"role": "assistant", "tool_calls": [{"index": 0, "id": "clarify-search", "type": "function",
+                "function": {"name": "request_human_input", "arguments": json.dumps(args, ensure_ascii=False)}}]})
+            delta({}, "tool_calls")
         else:
             if wants_web:
                 text = "联网检索参考：上海出行可查运营方公告 [1]，游玩建议以官方信息为准 [2]。"
@@ -301,7 +309,7 @@ def main():
                 if "失败" in scenario:
                     assert "WEB_SEARCH_UNAVAILABLE" in result.text and "event: done" not in result.text, result.text
                 elif "无结果" in scenario:
-                    assert "未找到可核实" in result.text and "event: done" in result.text, result.text
+                    assert "未找到可核实" in result.text and "event: input_required" in result.text and "event: done" in result.text, result.text
                 else:
                     assert "event: sources" in result.text and "event: status" in result.text, result.text
                     answer = "".join(json.loads(frame.split("data: ", 1)[1])["content"]

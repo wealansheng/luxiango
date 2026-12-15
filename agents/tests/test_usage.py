@@ -126,11 +126,25 @@ class UsageApiTests(unittest.TestCase):
         self.assertEqual(report, {"total_token": 18, "search_count": 1})
         self.assertNotIn("total_token", response.text)
 
+    def test_answer_stage_clarification_emits_a_card_and_counts_both_model_calls(self):
+        decision = with_usage(ask_call("answer_confirmation"), 9)
+        decision.content = "不应作为正文发送的草稿"
+        response, report = self.request(PlanningModel(responses=[with_usage(AIMessage(content="准备回答"), 5), decision]), enabled=False)
+        self.assertEqual(report, {"total_token": 14, "search_count": 0})
+        self.assertIn("event: input_required", response.text)
+        self.assertEqual(response.text.count("event: answer_delta"), 1)
+        self.assertEqual(response.text.count("event: done"), 1)
+        self.assertNotIn("草稿", response.text)
+        self.assertNotIn("event: error", response.text)
+
     def test_search_rewrite_and_failed_attempt_are_counted_without_inventing_tokens(self):
         for web, expected in [(SearchFixture(pages=[]), 2), (SearchFixture(error=True), 1)]:
-            response, report = self.request(PlanningModel(responses=[with_usage(search_call(city="上海"), 8)]), web)
-            self.assertEqual(report, {"total_token": 8, "search_count": expected})
+            response, report = self.request(PlanningModel(responses=[with_usage(search_call(city="上海"), 8),
+                with_usage(ask_call("clarify"), 3)]), web)
+            self.assertEqual(report, {"total_token": 8 if web.error else 11, "search_count": expected})
             self.assertIn("event: error" if web.error else "event: done", response.text)
+            if not web.error:
+                self.assertIn("event: input_required", response.text)
 
     def test_human_pause_and_disabled_search_do_not_count_as_search_requests(self):
         for message, enabled in [(ask_call("confirm"), True), (search_call(city="上海"), False)]:
@@ -144,8 +158,11 @@ class UsageApiTests(unittest.TestCase):
             payload = json.loads(request.content)
             requests.append(payload)
             self.assertEqual(payload.get("stream_options"), {"include_usage": True})
-            total = 17 if payload.get("tools") else 23
-            content = "内部规划" if payload.get("tools") else "你好"
+            planning = any(item["function"]["name"] != "request_human_input" for item in payload.get("tools", []))
+            total = 17 if planning else 23
+            content = "内部规划" if planning else "你好"
+            if not planning:
+                self.assertEqual([item["function"]["name"] for item in payload["tools"]], ["request_human_input"])
             chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}]}
             final = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [], "usage": {
                 "prompt_tokens": total - 1, "completion_tokens": 1, "total_tokens": total}}

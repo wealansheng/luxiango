@@ -33,6 +33,37 @@ def custom_fields():
 
 
 class CardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uncertainty_discovered_in_answer_enters_hitl_and_resumes_without_leaking_a_draft(self):
+        fixture = RoutingFixture()
+        decision = ask_call("final_clarification", [text_field("departure_time", "出发时间")], question="请确认出发时间。")
+        decision.content = "不能直接发送给用户的待确认草稿"
+        model = RecordingModel(responses=[AIMessage(content="准备组织回答"), decision,
+            AIMessage(content="用户已经确认时间"), AIMessage(content="已按确认的时间继续。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            output = await run(graph, "帮我安排出行")
+            self.assertEqual(len(output), 1)
+            self.assertIsInstance(output[0], InputRequired)
+            self.assertEqual(output[0].fields, ["departure_time"])
+            self.assertNotIn("草稿", output[0].question)
+            resumed = [value async for value in graph.stream(ChatRequest(messages=[], message="提交时间", resume_token=output[0].resume_token,
+                human_input={"action": "submit", "values": {"departure_time": "明天上午"}}))]
+        self.assertEqual("".join(resumed), "已按确认的时间继续。")
+        self.assertEqual(fixture.calls, [])
+        self.assertEqual(len(graph.checkpointer.storage), 0)
+
+    async def test_answer_can_ask_after_real_tool_results_and_bad_card_is_repaired(self):
+        fixture = RoutingFixture()
+        model = PlanningModel(responses=[route_call("route", city="上海", origin="人民广场", destination="虹桥火车站"),
+            ask_call("bad", [text_field("constructor")]),
+            ask_call("repair", [text_field("meeting_point", "集合地点")], question="请确认具体集合地点。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
+            output = await run(graph, "规划路线")
+        self.assertIsInstance(output[0], InputRequired)
+        self.assertEqual(output[0].fields, ["meeting_point"])
+        self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
+
     async def test_custom_fields_resume_as_typed_values_and_agent_replans(self):
         fixture = RoutingFixture()
         model = RecordingModel(responses=[ask_call("custom", custom_fields(), question="请确认预算与游玩节奏"),

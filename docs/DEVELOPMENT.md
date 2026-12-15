@@ -20,7 +20,7 @@ Agent 单轮总时长默认 120 秒，后端 125 秒，小程序请求 140 秒�
 
 路线信息收集使用 LangGraph `interrupt()`、`Command(resume=...)` 和内存 checkpointer。`input_required` 事件携带缺失字段、问题及随机恢复凭据，随后 `done` 结束当前连接；用户回复时页面自动附上 `resume_token`。单个确认凭据仅可使用一次，默认有效期 900 秒，最多保留 128 个暂停线程，可通过 `HUMAN_INPUT_TTL_SECONDS` 和 `MAX_PENDING_INPUTS` 调整。取消、完成和执行失败都会清理检查点；过期线程在后续请求时清理，Agent 重启会丢失全部暂停状态。未知或已使用的凭据返回 `HITL_EXPIRED`，页面会清除旧凭据，用户可重新发送需求。
 
-确认卡片由 Agent 自主通过 `request_human_input` 结构化输出，位于聊天输入框上方；每步只展示一项，支持进度、返回、下一步、取消和提交。字段、选项和条件项按需求生成，不固定追加偏好或日期。服务端仅校验通用契约与已保存卡片；提交值保持字符串/数组类型交还模型，Agent 重新决定下一步。`HITL_VALIDATION` 保留凭据供修正；格式错误在 `MAX_PLANNING_STEPS` 内修正，不消耗 `MAX_TOOL_CALLS`。详见 [自主人机交互](HUMAN_IN_LOOP.md)。
+确认卡片由 Agent 自主通过 `request_human_input` 结构化输出，位于聊天输入框上方；每步只展示一项，支持进度、返回、下一步、取消和提交。规划和最终回复阶段只要存在不确定、歧义、信息缺失或待选择内容，都必须通过卡片询问，不能自行猜测或仅以普通文字追问结束。字段、选项和条件项按需求生成，不固定追加偏好或日期，不重复询问已确认且未变化的信息。服务端仅校验通用契约与已保存卡片；提交值保持字符串/数组类型交还模型，Agent 重新决定下一步。`HITL_VALIDATION` 保留凭据供修正；格式错误在 `MAX_PLANNING_STEPS` 内修正，不消耗 `MAX_TOOL_CALLS`。详见 [自主人机交互](HUMAN_IN_LOOP.md)。
 
 ## 控制台用量统计
 

@@ -119,10 +119,11 @@ flowchart TD
     RESULT -->|无覆盖/空结果/故障且搜索启用| WEB
     RESULT -->|错误且无法兜底| FAILURE[输出错误事件]
     WEB --> ANSWER
+    ANSWER -->|仍有不确定或缺失信息| ASK
     ANSWER --> STREAM[输出回复增量与完成事件]
 ```
 
-LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。Agent 自主决定是否需要人机交互，以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
+LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。Agent 根据上下文自主判断不确定点；只要拿不准、缺少信息、存在歧义或需要用户选择，就必须以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停。最终回复阶段也开放该确认工具，新发现问题时返回校验与暂停流程，不以普通文字追问代替卡片。不重复询问已确认且未变化的信息。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
 
 用户下一轮通过原聊天接口提交文本或 `human_input.values`，并携带 `resume_token`，通过 `Command(resume=...)` 恢复原线程。结构化值连同卡片标签和选项交还 Agent，由它决定继续追问、调用业务工具或回答，不按字段名称自动合并路线参数。暂停节点重放前不执行外部查询。
 

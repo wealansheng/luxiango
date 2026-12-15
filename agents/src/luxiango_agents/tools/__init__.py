@@ -79,7 +79,8 @@ def create_tools(provider: ChelaileProvider):
         """需要用户补充、选择或确认时发起人机交互；由你决定是否需要及所需字段。
 
         用结构化 question 和 card 描述本次问题。字段 key、标签、类型、选项、必填与默认值均按实际需求生成。
-        支持 text、single_select、multi_select 和条件显示。只问继续任务所必需的信息，不附加固定偏好表单。
+        支持 text、single_select、multi_select 和条件显示。只要拿不准、缺信息、存在歧义或需要选择确认，就必须先调用本工具询问。
+        问题与字段按实际不确定点生成，不附加固定偏好表单，也不通过普通文本追问代替本工具。
         信息足够时直接使用业务工具或回答，不调用本工具。调用时不要同时执行其他业务工具。
         """
         return {"status": "waiting_for_user"}

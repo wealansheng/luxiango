@@ -48,6 +48,9 @@ class ChatGraph:
     def __init__(self, model, tools: list, settings: Settings, web_provider: WebSearchProvider | None = None):
         planner = model.bind_tools(tools)
         tool_map = {tool.name: tool for tool in tools}
+        human_tool = tool_map.get("request_human_input")
+        # 最终组织回复时也可能发现缺失信息；仍允许请求确认，但不再开放其他业务工具。
+        answer_model = model.bind_tools([human_tool]) if human_tool is not None else model
 
         async def plan(state: State):
             steps = state.get("planning_steps", 0)
@@ -225,11 +228,12 @@ class ChatGraph:
                     "search_failure": failure or ("未找到可核实的联网信息，请尝试更明确的城市、地点或日期。" if not evidence else ""), "web_requests": []}
 
         async def answer(state: State):
-            # 无依据时直接输出明确说明，不额外调用模型填补不存在的查询结果。
-            if state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]:
+            # 明确的服务未配置属于运行状态，直接说明；业务证据不足交给 Agent 继续发起 HITL。
+            if (state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]
+                    and (not settings.web_search_enabled or web_provider is None)):
                 text = state["search_failure"]
                 # 返回的 AIMessage 会进入 messages 流，不能再经 custom 通道发送同一文本。
-                return {"messages": [AIMessage(content=text)]}
+                return {"messages": [AIMessage(content=text)], "next_step": "done"}
             evidence = []
             if state["evidence"] or state["search_failure"]:
                 # 网页摘要放在工具结果角色中，避免将不可信网页内容提升为系统指令。
@@ -237,8 +241,10 @@ class ChatGraph:
                 evidence = [AIMessage(content="", tool_calls=[{"name": "web_search_evidence", "args": {},
                     "id": evidence_id, "type": "tool_call"}]), ToolMessage(tool_call_id=evidence_id,
                     content=json.dumps({"evidence": state["evidence"], "search_note": state["search_failure"]}, ensure_ascii=False))]
-            result = await model.ainvoke([*state["messages"], *evidence, SystemMessage(content=ANSWER_PROMPT)])
-            return {"messages": [result]}
+            result = await answer_model.ainvoke([*state["messages"], *evidence, SystemMessage(content=ANSWER_PROMPT)])
+            if any(call["name"] != "request_human_input" for call in result.tool_calls):
+                raise ChatError("INVALID_TOOL_CALL", "回复阶段只能请求用户确认，请重新发送需求。")
+            return {"messages": [result], "next_step": "gate" if result.tool_calls else "done"}
 
         # 只有最终回答节点的文本对外流出；规划和工具内部消息不会直接暴露给页面。
         builder = StateGraph(State)
@@ -256,7 +262,7 @@ class ChatGraph:
         builder.add_conditional_edges("tools", lambda state: state["next_step"],
                                       {"plan": "plan", "answer": "answer", "human_input": "human_input", "web_search": "web_search"})
         builder.add_edge("human_input", "plan")
-        builder.add_edge("answer", END)
+        builder.add_conditional_edges("answer", lambda state: state["next_step"], {"gate": "gate", "done": END})
         self.checkpointer = InMemorySaver()
         self.graph = builder.compile(checkpointer=self.checkpointer)
         self.settings = settings
@@ -310,6 +316,9 @@ class ChatGraph:
                 elif mode == "messages":
                     chunk, metadata = payload
                     if metadata.get("langgraph_node") != "answer":
+                        continue
+                    # 带人机确认调用的消息不作为普通回答输出，问题统一由 input_required 发出。
+                    if getattr(chunk, "tool_calls", None) or getattr(chunk, "tool_call_chunks", None):
                         continue
                     content = chunk.content
                     if isinstance(content, str) and content:

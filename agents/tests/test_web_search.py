@@ -216,14 +216,18 @@ class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
             await collect(graph, "上海", resume_token=paused.resume_token, human_input={"action": "submit", "values": {"city": "上海"}})
         self.assertEqual(traffic.calls, [])
 
-    async def test_no_results_rewrites_once_then_returns_explicit_uncertainty(self):
+    async def test_no_results_rewrites_once_then_agent_requests_clarification(self):
         traffic, web = RoutingFixture(), SearchFixture(pages=[])
         async with traffic.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[search_call(city="上海")]), create_tools(ChelaileProvider(client)), self.settings(), web)
+            graph = ChatGraph(PlanningModel(responses=[search_call(city="上海"),
+                ask_call("clarify", [text_field("place", "具体地点")], question="未找到可靠信息，请补充具体地点。")]),
+                create_tools(ChelaileProvider(client)), self.settings(), web)
             output = await collect(graph, "攻略")
         self.assertEqual(len(web.calls), 2)
         self.assertNotEqual(web.calls[0][0], web.calls[1][0])
-        self.assertEqual("".join(item for item in output if isinstance(item, str)), "未找到可核实的联网信息，请尝试更明确的城市、地点或日期。")
+        paused = next(item for item in output if isinstance(item, InputRequired))
+        self.assertEqual(paused.fields, ["place"])
+        self.assertIn("未找到可靠信息", paused.question)
 
     async def test_mixed_traffic_facts_survive_failed_supplementary_search(self):
         traffic, web = RoutingFixture(), SearchFixture(error=True)
