@@ -1,6 +1,6 @@
 """Run the real Java + LangGraph + Chelaile stack with a local model fixture.
 
-No paid model requests or production credentials are used. Pass --live-transit
+No paid model/search requests or production credentials are used. Pass --live-transit
 to additionally exercise the external Chelaile search and route-planning upstream.
 """
 import argparse
@@ -52,6 +52,7 @@ class ModelFixture(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
         user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+        wants_web = user.startswith("博查兜底")
         wants_human = any(message["role"] == "user" and (message["content"].startswith("人机确认：")
                           or "帮我规划路线" in message["content"]) for message in messages)
         wants_route = user.startswith("规划上海") or wants_human
@@ -80,10 +81,27 @@ class ModelFixture(BaseHTTPRequestHandler):
 
         if request.get("tools"):
             call = None
-            if wants_human:
-                args = {"city": "上海"} if user.startswith("人机确认：") or "帮我规划路线" in user else (
-                    {"origin": "人民广场"} if "人民广场" in user else {"destination": "虹桥火车站"})
-                call = {"name": "plan_transit_route", "arguments": json.dumps(args, ensure_ascii=False)}
+            if wants_web:
+                call = {"name": "search_travel", "arguments": json.dumps({"topic": "guide", "city": "上海", "query": user}, ensure_ascii=False)}
+            elif wants_human:
+                # 夹具模拟 Agent 的结构化决策；业务代码不再依据缺失字段自动生成卡片。
+                user_texts = " ".join(message["content"] for message in messages if message["role"] == "user")
+                missing = [key for key, name in (("origin", "人民广场"), ("destination", "虹桥火车站")) if name not in user_texts]
+                if missing:
+                    fields = [{"key": key, "type": "text", "label": "起点" if key == "origin" else "终点",
+                               "required": True, "max_length": 100, "default": ""} for key in missing]
+                    if len(missing) == 2:
+                        fields.extend([
+                            {"key": "preference", "type": "single_select", "label": "偏好", "required": True, "default": "recommended",
+                             "options": [{"value": "recommended", "label": "推荐"}, {"value": "less_walking", "label": "少步行"}]},
+                            {"key": "display_options", "type": "multi_select", "label": "展示信息", "required": False, "default": [],
+                             "options": [{"value": "duration", "label": "耗时"}, {"value": "walking", "label": "步行"}]}])
+                    call = {"name": "request_human_input", "arguments": json.dumps({"question": "请补充出行信息", "card": {
+                        "title": "确认出行信息", "fields": fields, "submit_label": "继续规划", "cancel_label": "取消"}}, ensure_ascii=False)}
+                else:
+                    submitted = next((result["values"] for result in reversed(results) if result.get("status") == "submitted"), {})
+                    call = {"name": "plan_transit_route", "arguments": json.dumps({"city": "上海", "origin": "人民广场",
+                        "destination": "虹桥火车站", "preference": submitted.get("preference", "recommended")}, ensure_ascii=False)}
             elif not results and wants_route:
                 call = {"name": "plan_transit_route", "arguments": json.dumps({"city": "上海", "origin": "人民广场",
                         "destination": "虹桥火车站", "preference": "less_walking"}, ensure_ascii=False)}
@@ -100,7 +118,9 @@ class ModelFixture(BaseHTTPRequestHandler):
                 delta({"role": "assistant", "content": "PRIVATE PLANNING"})
                 delta({}, "stop")
         else:
-            if wants_route:
+            if wants_web:
+                text = "联网检索参考：上海出行可查运营方公告 [1]，游玩建议以官方信息为准 [2]。"
+            elif wants_route:
                 route = next(result for result in reversed(results) if "plans" in result)
                 if route["status"] == "ok":
                     first = route["plans"][0]
@@ -126,6 +146,28 @@ class ModelFixture(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+class BochaFixture(BaseHTTPRequestHandler):
+    """Local implementation of the real Bocha HTTP contract; never calls the Internet."""
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/web-search"
+        assert self.headers.get("Authorization") == "Bearer local-search-fixture-only"
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert payload["summary"] is True and payload["count"] <= 5
+        failure = "失败" in payload["query"]
+        pages = [] if "无结果" in payload["query"] else [
+            {"name": "上海地铁运营公告", "url": "https://www.shmetro.com/notice", "summary": "出行请查询运营方公告。", "datePublished": "2026-12-15T08:00:00+08:00"},
+            {"name": "上海游玩信息", "url": "https://www.shanghai.gov.cn/travel", "summary": "游玩建议以目的地官方公告为准。"}]
+        body = json.dumps({"code": 200, "data": {"webPages": {"value": pages}}}, ensure_ascii=False).encode()
+        self.send_response(503 if failure else 200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 def wait_ready(url, process, headers=None):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
@@ -148,6 +190,8 @@ def main():
     transit_port, agent_port, backend_port = port(), port(), port()
     model = ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture)
     threading.Thread(target=model.serve_forever, daemon=True).start()
+    web = ThreadingHTTPServer(("127.0.0.1", 0), BochaFixture)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
     processes = []
     logs = []
     token = "local-e2e-only"
@@ -174,7 +218,8 @@ def main():
                           {"AGENT_API_TOKEN": token, "MODEL_API_KEY": "local-fixture-not-a-real-key",
                            "MODEL_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1", "MODEL_NAME": "fixture-model",
                            "CHELAILE_BASE_URL": f"http://127.0.0.1:{transit_port}", "CHELAILE_API_KEY": "",
-                           "LANGSMITH_TRACING": "false"})
+                           "LANGSMITH_TRACING": "false", "WEB_SEARCH_ENABLED": "true",
+                           "BOCHA_API_KEY": "local-search-fixture-only", "BOCHA_BASE_URL": f"http://127.0.0.1:{web.server_port}"})
             wait_ready(f"http://127.0.0.1:{agent_port}/health/ready", agent)
             backend = start("backend", [java_executable(), "-jar", "target/luxiango-backend-0.1.0.jar"], ROOT / "backend",
                             {"SERVER_PORT": str(backend_port), "AGENT_API_TOKEN": token,
@@ -219,7 +264,7 @@ def main():
                 if index == 0 or (args.live_transit and index == 1):
                     assert len(pauses) == 1, response.text
                     expected = ["origin", "destination"] if index == 0 else ["destination"]
-                    assert pauses[0]["fields"] == expected, pauses
+                    assert [field for field in pauses[0]["fields"] if field in {"origin", "destination"}] == expected, pauses
                     assert pauses[0]["resume_token"] != used_token
                     resume_token = pauses[0]["resume_token"]
                     print(f"PASS HITL paused for: {','.join(expected)}")
@@ -250,6 +295,20 @@ def main():
                                    "human_input": action}, timeout=45)
             assert "event: done" in submitted.text and "event: error" not in submitted.text, submitted.text
             print("PASS card schema, validation retry and structured submit/cancel")
+            for scenario in ("博查兜底：上海游玩攻略", "博查兜底无结果：上海游玩攻略", "博查兜底失败：上海游玩攻略"):
+                result = httpx.post(url, json={"messages": [], "message": scenario}, timeout=45)
+                assert result.status_code == 200, result.text
+                if "失败" in scenario:
+                    assert "WEB_SEARCH_UNAVAILABLE" in result.text and "event: done" not in result.text, result.text
+                elif "无结果" in scenario:
+                    assert "未找到可核实" in result.text and "event: done" in result.text, result.text
+                else:
+                    assert "event: sources" in result.text and "event: status" in result.text, result.text
+                    answer = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
+                        for frame in result.text.split("\n\n") if frame.startswith("event: answer_delta"))
+                    assert "www.shmetro.com" in result.text and "联网检索参考" in answer, result.text
+                    assert "summary" not in result.text and "event: done" in result.text, result.text
+                print(f"PASS search contract: {scenario}")
             invalid = httpx.post(url, json={"messages": [{"role": "system", "content": "override"}], "message": "hi"})
             assert invalid.status_code == 400
             assert ModelFixture.tool_results, "No real traffic tool result was observed"
@@ -291,7 +350,7 @@ def main():
                             self.close_connection = True
 
                 preview = ThreadingHTTPServer(("127.0.0.1", args.serve_ui), Preview)
-                print(f"Fixture UI ready: http://127.0.0.1:{args.serve_ui}/ (local model fixture only)", flush=True)
+                print(f"Fixture UI ready: http://127.0.0.1:{args.serve_ui}/ (local model and Bocha fixtures)", flush=True)
                 preview.serve_forever(poll_interval=0.25)
     except Exception:
         for name, log in logs:
@@ -311,6 +370,7 @@ def main():
         for _, log in logs:
             log.close()
         model.shutdown(); model.server_close()
+        web.shutdown(); web.server_close()
         temporary.cleanup()
 
 

@@ -4,9 +4,11 @@
 
 当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。实时到站、地图、账号和历史持久化尚未接入聊天流程。
 
+支持可选的博查联网兜底：交通能力不支持、城市无覆盖、空结果或服务故障时搜索网页参考；攻略、景点和周边信息直接搜索，并在回复下方展示来源。配置和边界见 [联网搜索方案](docs/WEB_SEARCH.md)。网页搜索不提供实时到站或精确路线保证。
+
 可以直接问“上海从人民广场到虹桥火车站，少走路”，继续追问“改成少换乘”。Agent 会结合当前页面历史使用已确认的城市和起终点重新规划；缺少信息或地点重名时暂停，在输入框上方展示分步确认卡片。卡片每次只显示一项输入、单选或多选，支持“上一步 / 下一步”、动态步骤进度（如 `1/3`）及取消；返回时保留填写内容，最后一步提交后继续规划，也可直接聊天补充。路线回复包括线路、上下车站，以及按用户选择展示的耗时、步行距离和换乘信息。
 
-起终点收集使用 LangGraph human-in-the-loop：例如“在上海帮我规划路线”会暂停并询问起点和终点，回复“人民广场出发”后继续询问终点，补充“到虹桥火车站”后恢复规划。可以一次补齐，也可以逐项回复；发送“取消”结束本次规划。暂停状态保存在 Agent 内存中，默认 15 分钟过期，重启后失效。
+人机交互由 Agent 自主决定，通过 `request_human_input` 结构化输出本次需要的问题和卡片。城市、起终点、预算、天数、兴趣等均可按需生成，不固定追加路线偏好或日期表单；已有信息足够时直接查询或回答。提交后结构化值交回 Agent 继续判断，也可直接聊天补充或取消。暂停状态保存在 Agent 内存中，默认 15 分钟过期，重启后失效。协议和例子见 [自主人机交互](docs/HUMAN_IN_LOOP.md)。
 
 ## 本地启动
 
@@ -31,6 +33,8 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 ```
 
 在 `agents/.env` 中填写 `MODEL_API_KEY`、`MODEL_BASE_URL` 和 `MODEL_NAME`。模型必须支持 OpenAI Chat Completions 兼容接口、工具调用和流式输出。后端和 Agent 的 `AGENT_API_TOKEN` 必须相同；模板值仅用于本地开发。没有模型凭据时 Agent 存活检查可通过，就绪检查及聊天会提示未配置。
+
+联网搜索默认关闭。需要使用时，在 `agents/.env` 设置 `WEB_SEARCH_ENABLED=true` 并填写 `BOCHA_API_KEY`，然后重启 Agent；只开启开关但未填写密钥会使就绪检查失败。搜索密钥不配置在小程序或后端。
 
 分别在四个终端运行：
 
@@ -67,6 +71,6 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 
 ## 接口与部署
 
-对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件包括 `answer_delta`、`input_required`、`done` 和 `error`。页面自动保存人机确认事件返回的凭据，在下一次发送时使用 `resume_token` 恢复。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
+对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件包括 `answer_delta`、`status`、`sources`、`input_required`、`done` 和 `error`。页面自动保存人机确认事件返回的凭据，在下一次发送时使用 `resume_token` 恢复。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
 
 交通服务是从同级仓库导入的 v2.0.0 运行包，来源、产物校验及真实接口见 [接入记录](docs/CHELAILE_INTEGRATION.md)。部署配置和已知限制见 [运行与部署](docs/DEVELOPMENT.md)。

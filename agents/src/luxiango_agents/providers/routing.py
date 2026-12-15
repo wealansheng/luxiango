@@ -1,4 +1,4 @@
-"""Resolve named places and normalize the Chelaile v2 transit contract."""
+"""解析真实地点并归一化车来了 v2 路线数据，隔离坐标、单位和线路类型的差异。"""
 import math
 import re
 import unicodedata
@@ -7,14 +7,17 @@ from typing import Any
 
 from ..errors import ChatError
 
+# “更快”使用推荐策略获取候选后本地排序，避免其他上游策略漏掉地铁。
 STRATEGIES = {"recommended": "0", "fewer_transfers": "1", "less_walking": "2", "fastest": "0"}
 
 
 def normalized(value: str) -> str:
+    # 统一全角、大小写和标点后比较地点名称，不修改最终展示的原始名称。
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value)).casefold()
 
 
 def number(value: Any, *, positive: bool = False) -> float | None:
+    # 未知、非有限数和不合法数值统一返回 None，不能把缺失距离或耗时误报为零。
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
     try:
@@ -31,7 +34,7 @@ def text(value: Any, limit: int = 160) -> str:
 
 
 def resolve_place(data: dict, query: str, address: str, field: str) -> dict:
-    """Only use coordinates explicitly marked GCJ-02; never guess or relabel WGS."""
+    """只使用明确标记为 GCJ-02 的有效坐标，不猜测坐标或将 WGS 坐标直接改标。"""
     if any(not isinstance(data.get(key), list) for key in ("pois", "stations")):
         raise ChatError("TRANSIT_UNAVAILABLE", "交通服务返回的地点数据不完整。")
     candidates = []
@@ -52,6 +55,7 @@ def resolve_place(data: dict, query: str, address: str, field: str) -> dict:
                                "district": text(item.get("district")), "lat": lat, "lng": lng,
                                "coordinate_system": "gcj02", "source": source})
     if address:
+        # 地址提示只能缩小真实候选范围，不能凭提示生成一个新地点。
         hint = normalized(address)
         candidates = [item for item in candidates
                       if hint in normalized(item["address"] + item["district"])]
@@ -64,9 +68,11 @@ def resolve_place(data: dict, query: str, address: str, field: str) -> dict:
             key in normalized(item["name"]) or normalized(item["name"]) in key
             or key in normalized(item["address"]))]
     if len(candidates) == 1:
+        # 只有唯一匹配才继续规划；多候选交给人机确认，无匹配交给上层处理。
         return {"status": "resolved", "place": candidates[0]}
     label = "起点" if field == "origin" else "终点"
     return {"status": "needs_clarification", "field": field, "query": query,
+            "reason": "ambiguous_place" if candidates else "place_not_found",
             "message": f"{label}有多个同名地点，请确认具体名称或地址。" if candidates
                        else f"暂未找到可用于规划的{label}坐标，请补充完整地址或附近地标。",
             "candidates": [{key: item[key] for key in ("name", "address", "district")}
@@ -74,6 +80,7 @@ def resolve_place(data: dict, query: str, address: str, field: str) -> dict:
 
 
 def normalize_plans(data: dict, origin: dict, destination: dict, preference: str) -> dict:
+    # 只保留分段完整且总耗时有效的方案，统一使用秒、米和明确的公交/地铁类型。
     raw = data.get("plans")
     if not isinstance(raw, list):
         raise ChatError("TRANSIT_UNAVAILABLE", "交通服务返回的规划数据不完整。")
@@ -105,6 +112,7 @@ def normalize_plans(data: dict, origin: dict, destination: dict, preference: str
                               last_service=text(segment.get("endTime"), 20))
             segments.append(shaped)
         else:
+            # for-else 仅在所有分段都通过校验时执行，任一分段无效则丢弃整条候选。
             rides = sum(segment["type"] in ("bus", "metro") for segment in segments)
             walking = number(plan.get("walkingDistance"))
             if walking == 0 and any(segment["type"] == "walking" for segment in segments):
@@ -116,8 +124,10 @@ def normalize_plans(data: dict, origin: dict, destination: dict, preference: str
             continue
         skipped += 1
     if raw and not plans:
+        # 上游有数据但全部损坏属于服务异常，不能当作正常的“没有路线”。
         raise ChatError("TRANSIT_UNAVAILABLE", "交通服务未返回完整有效的路线，请稍后重试。")
     if preference == "fastest":
+        # 只比较实际返回的候选，不承诺全局最快。
         plans.sort(key=lambda plan: plan["duration_seconds"])
     warnings = ["按查询时刻出发；耗时为上游估算，不含可靠的公交实时到站保证。"]
     if preference == "fastest":

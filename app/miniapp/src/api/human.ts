@@ -13,7 +13,7 @@ export function parseHumanCard(value: unknown): HumanCard {
   for (const field of card.fields as unknown[]) {
     assert(record(field));
     const item = field as Record<string, unknown>;
-    assert(string(item.key, 40) && /^[a-z_]+$/.test(item.key) && !['__proto__', 'constructor', 'prototype'].includes(item.key)
+    assert(string(item.key, 40) && /^[a-z][a-z0-9_]*$/.test(item.key) && !['__proto__', 'constructor', 'prototype'].includes(item.key)
       && !keys.has(item.key) && string(item.label, 160) && typeof item.required === 'boolean');
     keys.add(item.key as string);
     if (item.type === 'text') {
@@ -47,10 +47,11 @@ export function parseHumanCard(value: unknown): HumanCard {
 
 export function cardFor(request: HumanRequest): HumanCard {
   if (request.card) return request.card;
-  const labels = { city: '城市', origin: '起点', destination: '终点' };
+  // 仅兼容旧版没有 card 的事件；新版标签和控件全部来自 Agent 的结构化卡片。
+  const labels: Record<string, string> = { city: '城市', origin: '起点', destination: '终点', travel_date: '出行日期' };
   return { title: '完善出行信息', submit_label: '继续规划', cancel_label: '取消', fields: request.fields.map(key => ({
-    key, label: labels[key], type: 'text', required: true, default: '', max_length: key === 'city' ? 40 : 100,
-    placeholder: `请输入${labels[key]}`,
+    key, label: labels[key] || key, type: 'text', required: true, default: '', max_length: 100,
+    placeholder: `请输入${labels[key] || key}`,
   })) };
 }
 
@@ -79,6 +80,8 @@ export function validateValues(card: HumanCard, values: HumanValues): Record<str
       errors[field.key] = `${field.label}最多${field.max_length}个字符`;
     } else if (field.type === 'single_select' && (typeof value !== 'string' || value && !field.options.some(option => option.value === value))) {
       errors[field.key] = `请选择有效的${field.label}`;
+    } else if (field.type === 'multi_select' && Array.isArray(value) && value.length > 4) {
+      errors[field.key] = `${field.label}最多选择4项`;
     } else if (field.type === 'multi_select' && (!Array.isArray(value) || new Set(value).size !== value.length
       || value.some(key => !field.options.some(option => option.value === key)))) {
       errors[field.key] = `请选择有效的${field.label}`;
@@ -95,7 +98,7 @@ export function humanSummary(card: HumanCard, values: HumanValues): string {
       const option = field.type === 'text' ? undefined : field.options.find(item => item.value === key);
       return option ? option.label + (option.description ? `（${option.description}）` : '') : key;
     };
-    const text = Array.isArray(value) ? value.map(label).join('、') || '不展示附加信息' : label(value);
+    const text = Array.isArray(value) ? value.map(label).join('、') || '未选择' : label(value);
     return `${field.label}：${text}`;
-  }).filter(Boolean).join('；') || '已确认出行信息';
+  }).filter(Boolean).join('；') || '已提交信息';
 }

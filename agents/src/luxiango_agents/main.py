@@ -2,20 +2,22 @@ import asyncio
 import hmac
 import json
 import logging
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
 
 from .config import Settings
 from .errors import ChatError
+from .events import BusinessEvent
 from .graph import ChatGraph
 from .graph.human import InputRequired
+from .models import create_model
 from .providers.chelaile import ChelaileProvider
+from .providers.web import BochaSearchProvider
 from .schemas import ChatRequest
 from .tools import create_tools
 
@@ -23,6 +25,7 @@ logger = logging.getLogger("luxiango.agents")
 
 
 def event(name: str, data: dict) -> str:
+    # 每个事件以空行结束；保留中文原文，便于检查流式协议中的文本内容。
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -30,24 +33,56 @@ def failure(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"code": code, "message": message})
 
 
+async def while_connected(stream, request):
+    """独立监听断线，等待模型或搜索期间也能取消，不必等到下一段回复到达。"""
+    async def watch_disconnect():
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.2)
+
+    monitor = asyncio.create_task(watch_disconnect())
+    pending = None
+    try:
+        while True:
+            pending = asyncio.create_task(anext(stream))
+            # 谁先结束就处理谁：断线时由 finally 取消仍在等待的上游任务。
+            done, _ = await asyncio.wait({pending, monitor}, return_when=asyncio.FIRST_COMPLETED)
+            if monitor in done:
+                return
+            try:
+                yield pending.result()
+            except StopAsyncIteration:
+                return
+    finally:
+        monitor.cancel()
+        if pending is not None:
+            pending.cancel()
+        await asyncio.gather(monitor, *([pending] if pending is not None else []), return_exceptions=True)
+
+
 def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
+    # 支持注入配置和图，离线测试可替换外部能力而不触发真实模型或搜索调用。
     settings = settings or Settings()
     semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # 客户端随应用生命周期复用连接池，退出时统一关闭；交通与搜索使用独立鉴权头。
         headers = {}
         if settings.chelaile_api_key.get_secret_value():
             headers["X-API-Key"] = settings.chelaile_api_key.get_secret_value()
-        async with httpx.AsyncClient(base_url=settings.chelaile_base_url, headers=headers,
-                                     timeout=settings.provider_timeout_seconds) as client:
+        async with AsyncExitStack() as stack:
+            client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.chelaile_base_url, headers=headers,
+                                     timeout=settings.provider_timeout_seconds))
+            web_provider = None
+            if settings.web_search_enabled and settings.bocha_api_key.get_secret_value():
+                web_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.bocha_base_url,
+                    headers={"Authorization": "Bearer " + settings.bocha_api_key.get_secret_value()},
+                    timeout=settings.web_search_timeout_seconds))
+                web_provider = BochaSearchProvider(web_client)
             app.state.graph = graph
             if graph is None and settings.ready:
-                model = ChatOpenAI(model=settings.model_name, base_url=settings.model_base_url,
-                                   api_key=settings.model_api_key.get_secret_value(),
-                                   streaming=True, max_tokens=settings.max_output_tokens,
-                                   timeout=settings.provider_timeout_seconds, max_retries=0)
-                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client)), settings)
+                model = create_model(settings)
+                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client)), settings, web_provider)
             yield
 
     app = FastAPI(title="Luxiango Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -58,9 +93,14 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
 
     @app.get("/health/ready")
     async def ready():
+        # 只暴露开关和密钥是否存在，不输出密钥，也不通过付费请求探测上游。
+        search = {"enabled": settings.web_search_enabled, "configured": bool(settings.bocha_api_key.get_secret_value())}
+        if settings.web_search_enabled and not search["configured"]:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "web_search": search,
+                "code": "NOT_READY", "message": "联网搜索已启用，请配置博查服务端密钥。"})
         if not settings.agent_api_token.get_secret_value() or not getattr(app.state, "graph", None):
             return failure(503, "NOT_READY", "请配置内部凭据及模型服务。")
-        return {"status": "ok"}
+        return {"status": "ok", "web_search": search}
 
     @app.post("/internal/v1/chat/stream")
     async def chat(request: Request):
@@ -68,8 +108,10 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
         if not secret:
             return failure(503, "NOT_READY", "服务尚未配置。")
         supplied = request.headers.get("authorization", "")
+        # 使用恒定时间比较内部凭据；该接口不供小程序直接调用。
         if not hmac.compare_digest(supplied.encode(), f"Bearer {secret}".encode()):
             return failure(401, "UNAUTHORIZED", "内部凭据无效。")
+        # 分块累计请求体，同时控制无 Content-Length 请求的实际大小。
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
@@ -85,12 +127,14 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
         active_graph = getattr(app.state, "graph", None)
         if active_graph is None:
             return failure(503, "NOT_READY", "模型服务尚未配置。")
+        # 容量用尽立即拒绝，不让请求在服务端无限排队。
         if semaphore.locked():
             return failure(503, "SERVICE_BUSY", "服务繁忙，请稍后重试。")
         await semaphore.acquire()
         released = False
 
         async def release():
+            # 生成器收尾和响应后台回调可能都执行，保证每轮最多归还一次额度。
             nonlocal released
             if not released:
                 semaphore.release()
@@ -100,25 +144,33 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
             try:
                 emitted = False
                 async with asyncio.timeout(settings.request_timeout_seconds):
+                    # aclosing 保证异常、超时和断线时进入图生成器的清理逻辑。
                     async with aclosing(active_graph.stream(payload)) as stream:
-                        async for delta in stream:
-                            if await request.is_disconnected():
-                                return
-                            emitted = True
-                            if isinstance(delta, InputRequired):
-                                yield event("answer_delta", {"content": delta.question})
-                                yield event("input_required", {"question": delta.question, "fields": delta.fields,
-                                                               "resume_token": delta.resume_token, "card": delta.card})
-                            else:
-                                yield event("answer_delta", {"content": delta})
+                        async with aclosing(while_connected(stream, request)) as connected:
+                            async for delta in connected:
+                                if isinstance(delta, BusinessEvent):
+                                    yield event(delta.name, delta.data)
+                                elif isinstance(delta, InputRequired):
+                                    # 暂停后结束本次 HTTP 流并释放并发槽位，恢复状态留在内存检查点。
+                                    emitted = True
+                                    yield event("answer_delta", {"content": delta.question})
+                                    yield event("input_required", {"question": delta.question, "fields": delta.fields,
+                                                                   "resume_token": delta.resume_token, "card": delta.card})
+                                else:
+                                    emitted = True
+                                    yield event("answer_delta", {"content": delta})
+                if await request.is_disconnected():
+                    return
                 if not emitted:
                     raise ChatError("MODEL_UNAVAILABLE", "模型未返回有效文本，请重试。")
                 yield event("done", {})
             except ChatError as exc:
+                # SSE 已开始后通过业务事件报错；done 和 error 只会发送其中一个。
                 yield event("error", {"code": exc.code, "message": exc.message})
             except TimeoutError:
                 yield event("error", {"code": "TIMEOUT", "message": "本轮回复超时，请稍后重试。"})
             except Exception:
+                # 不把原始模型异常写入响应或常规日志，以免暴露上游地址、提示词和凭据。
                 logger.warning("chat_failed code=MODEL_UNAVAILABLE")
                 yield event("error", {"code": "MODEL_UNAVAILABLE", "message": "模型服务暂时不可用，请稍后重试。"})
             finally:

@@ -21,6 +21,17 @@ def route_call(identifier, **args):
         "name": "plan_transit_route", "args": args, "id": identifier, "type": "tool_call"}])
 
 
+def text_field(key, label=None, **extra):
+    return {"key": key, "type": "text", "label": label or key, "required": True, "max_length": 100, "default": "", **extra}
+
+
+def ask_call(identifier, fields=None, question="请补充信息", **card):
+    return AIMessage(content="", id=identifier, tool_calls=[{
+        "name": "request_human_input", "args": {"question": question,
+        "card": {"title": "确认信息", "fields": fields or [text_field("origin", "起点")], **card}},
+        "id": identifier, "type": "tool_call"}])
+
+
 async def run(graph, message, token=None):
     return [value async for value in graph.stream(ChatRequest(messages=[], message=message, resume_token=token))]
 
@@ -28,8 +39,8 @@ async def run(graph, message, token=None):
 class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_origin_pauses_without_queries_then_resumes_saved_destination(self):
         fixture = RoutingFixture()
-        model = PlanningModel(responses=[route_call("first", city="上海", destination="虹桥火车站"),
-                                         route_call("second", origin="人民广场"), AIMessage(content="乘坐地铁2号线。")])
+        model = PlanningModel(responses=[ask_call("first"),
+                                         route_call("second", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="乘坐地铁2号线。")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             paused = (await run(graph, "上海去虹桥火车站"))[0]
@@ -45,8 +56,8 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_both_endpoints_can_be_supplied_over_two_resumes_and_tokens_rotate(self):
         fixture = RoutingFixture()
-        model = PlanningModel(responses=[route_call("one", city="上海"), route_call("two", origin="人民广场"),
-                                         route_call("three", destination="虹桥火车站"), AIMessage(content="路线已规划。")])
+        model = PlanningModel(responses=[ask_call("one", [text_field("origin"), text_field("destination")]), ask_call("two", [text_field("destination")]),
+                                         route_call("three", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="路线已规划。")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             first = (await run(graph, "在上海帮我规划路线"))[0]
@@ -63,7 +74,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_deletes_checkpoint_and_never_calls_provider(self):
         fixture = RoutingFixture()
         async with fixture.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[route_call("cancel", city="上海")]),
+            graph = ChatGraph(PlanningModel(responses=[ask_call("cancel")]),
                               create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             paused = (await run(graph, "规划路线"))[0]
             self.assertIn("已取消", "".join(await run(graph, "取消", paused.resume_token)))
@@ -74,7 +85,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_expired_pause_drops_checkpoint(self):
         fixture = RoutingFixture()
         async with fixture.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[route_call("expires", city="上海")]),
+            graph = ChatGraph(PlanningModel(responses=[ask_call("expires")]),
                               create_tools(ChelaileProvider(client)),
                               Settings(_env_file=None, human_input_ttl_seconds=0.01))
             paused = (await run(graph, "规划路线"))[0]
@@ -89,7 +100,8 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
         fixture.start.append({**fixture.start[0], "address": "另一个区", "lat": 31.5})
         model = PlanningModel(responses=[
             route_call("ambiguous", city="上海", origin="人民广场", destination="虹桥火车站"),
-            route_call("selected", origin_address="黄浦区人民大道185号"), AIMessage(content="路线已规划。")])
+            ask_call("choose", [text_field("origin")], question="请确认黄浦区人民大道185号的人民广场？"),
+            route_call("selected", city="上海", origin="人民广场", destination="虹桥火车站", origin_address="黄浦区人民大道185号"), AIMessage(content="路线已规划。")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             paused = (await run(graph, "上海人民广场去虹桥火车站"))[0]
@@ -102,7 +114,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resume_cannot_bypass_saved_history_budget_with_empty_client_history(self):
         fixture = RoutingFixture()
-        model = PlanningModel(responses=[route_call("limited", city="上海"), route_call("still-missing", origin="人民广场")])
+        model = PlanningModel(responses=[ask_call("limited"), ask_call("still-missing", [text_field("destination")])])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)),
                               Settings(_env_file=None, max_history_messages=2))
@@ -137,7 +149,7 @@ class PendingInputTests(unittest.TestCase):
 class HumanApiTests(unittest.TestCase):
     def test_pause_event_ends_connection_and_releases_slot(self):
         fixture = RoutingFixture()
-        model = PlanningModel(responses=[route_call("api", city="上海", destination="虹桥火车站")])
+        model = PlanningModel(responses=[ask_call("api")])
         # This scenario stops at interrupt, so no HTTP provider operation is needed.
         import httpx
         provider_client = httpx.AsyncClient(base_url="http://transit", transport=httpx.MockTransport(fixture.handler))

@@ -1,16 +1,18 @@
+import json
 import unittest
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import Field, ValidationError
 
 from luxiango_agents.config import Settings
 from luxiango_agents.errors import ChatError
 from luxiango_agents.graph import ChatGraph
-from luxiango_agents.graph.human import ambiguous_input, validate_submission
+from luxiango_agents.graph.human import InputRequired, validate_submission
+from luxiango_agents.human_schema import HumanInputRequest
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.schemas import ChatRequest
 from luxiango_agents.tools import create_tools
-from test_human import route_call, run
+from test_human import ask_call, route_call, run, text_field
 from test_routing import PlanningModel, RoutingFixture
 
 
@@ -22,87 +24,118 @@ class RecordingModel(PlanningModel):
         return await super().ainvoke(input, config, **kwargs)
 
 
-class CardTests(unittest.IsolatedAsyncioTestCase):
-    async def test_structured_text_radio_and_multi_select_resume_without_another_planner_call(self):
-        fixture = RoutingFixture()
-        # Only a planning response and an answer: card values must not be reinterpreted by a planning LLM.
-        model = RecordingModel(responses=[route_call("card", city="上海"), AIMessage(content="已按少步行规划路线。")])
-        async with fixture.client() as client:
-            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            paused = (await run(graph, "上海帮我规划路线"))[0]
-            self.assertEqual({field["type"] for field in paused.card["fields"]}, {"text", "single_select", "multi_select"})
-            result = [value async for value in graph.stream(ChatRequest(
-                messages=[], message="提交出行信息", resume_token=paused.resume_token,
-                human_input={"action": "submit", "values": {"origin": "人民广场", "destination": "虹桥火车站",
-                             "preference": "less_walking", "display_options": ["walking", "alternatives"]}}))]
-            self.assertIn("少步行", "".join(result))
-            request = next(call for call in fixture.calls if call.url.path == "/v1/transit/plan")
-            self.assertEqual(request.url.params["strategy"], "2")
-            selected_display = model.prompts[-1][-1].content.split("用户希望展示的附加信息：")[1]
-            self.assertIn("步行距离、其他方案", selected_display)
-            self.assertNotIn("预计耗时", selected_display)
-            self.assertEqual(len(graph.checkpointer.storage), 0)
+def custom_fields():
+    return [text_field("budget_1", "预算"),
+            {"key": "pace", "label": "游玩节奏", "type": "single_select", "options": [
+                {"value": "relaxed", "label": "轻松"}, {"value": "full", "label": "紧凑"}]},
+            {"key": "interests", "label": "兴趣", "type": "multi_select", "required": False, "options": [
+                {"value": "history", "label": "历史"}, {"value": "food", "label": "美食"}]}]
 
-    async def test_invalid_form_does_not_consume_pause_and_can_be_corrected(self):
+
+class CardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_custom_fields_resume_as_typed_values_and_agent_replans(self):
         fixture = RoutingFixture()
-        model = PlanningModel(responses=[route_call("invalid", city="上海", destination="虹桥火车站"), AIMessage(content="完成。")])
+        model = RecordingModel(responses=[ask_call("custom", custom_fields(), question="请确认预算与游玩节奏"),
+            AIMessage(content="已有信息足够，可以给攻略。"), AIMessage(content="按预算给出轻松游玩建议。")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            paused = (await run(graph, "上海去虹桥火车站"))[0]
-            for values in [{}, {"origin": "人民广场", "preference": "invented"},
-                           {"origin": "人民广场", "display_options": ["walking", "walking"]},
-                           {"origin": "人民广场", "model_api_key": "not-allowed"}]:
+            paused = (await run(graph, "帮我安排出游"))[0]
+            self.assertEqual(paused.fields, ["budget_1", "pace", "interests"])
+            self.assertEqual([field["type"] for field in paused.card["fields"]], ["text", "single_select", "multi_select"])
+            values = {"budget_1": "200", "pace": "relaxed", "interests": ["history", "food"]}
+            output = [value async for value in graph.stream(ChatRequest(messages=[], message="提交", resume_token=paused.resume_token,
+                human_input={"action": "submit", "values": values}))]
+        self.assertIn("轻松", "".join(output))
+        submitted = next(json.loads(message.content) for message in model.prompts[1] if isinstance(message, ToolMessage))
+        self.assertEqual(submitted["values"], values)
+        self.assertEqual(submitted["status"], "submitted")
+        self.assertEqual(submitted["fields"][1]["options"][0]["label"], "轻松")
+        self.assertEqual(fixture.calls, [])
+        self.assertEqual(len(graph.checkpointer.storage), 0)
+
+    async def test_invalid_values_preserve_pause_and_can_be_corrected(self):
+        fixture = RoutingFixture()
+        model = PlanningModel(responses=[ask_call("validate", custom_fields()), AIMessage(content="够了"), AIMessage(content="完成。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            paused = (await run(graph, "安排出游"))[0]
+            for values in [{}, {"budget_1": "200", "pace": "invented"},
+                           {"budget_1": "200", "pace": "relaxed", "interests": ["food", "food"]}, {"model_api_key": "not-allowed"}]:
                 with self.assertRaises(ChatError) as invalid:
                     _ = [value async for value in graph.stream(ChatRequest(messages=[], message="提交", resume_token=paused.resume_token,
-                         human_input={"action": "submit", "values": values}))]
+                        human_input={"action": "submit", "values": values}))]
                 self.assertEqual(invalid.exception.code, "HITL_VALIDATION")
                 self.assertIn(paused.resume_token, graph.pending.entries)
-                self.assertEqual(fixture.calls, [])
-            output = [value async for value in graph.stream(ChatRequest(messages=[], message="提交", resume_token=paused.resume_token,
-                      human_input={"action": "submit", "values": {"origin": "人民广场"}}))]
-            self.assertEqual("".join(output), "完成。")
+            result = [value async for value in graph.stream(ChatRequest(messages=[], message="提交", resume_token=paused.resume_token,
+                human_input={"action": "submit", "values": {"budget_1": "200", "pace": "relaxed", "interests": []}}))]
+            self.assertEqual("".join(result), "完成。")
 
-    async def test_single_choice_is_resolved_from_saved_candidates(self):
+    async def test_cancel_does_not_reinvoke_agent_or_provider(self):
         fixture = RoutingFixture()
-        fixture.start.append({**fixture.start[0], "address": "浦东新区另一地址", "lat": 31.5})
-        model = PlanningModel(responses=[route_call("choice", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="完成。")])
+        model = RecordingModel(responses=[ask_call("cancel", custom_fields())])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            paused = (await run(graph, "规划路线"))[0]
-            choices = paused.card["fields"][0]
-            self.assertEqual(choices["type"], "single_select")
-            self.assertEqual(choices["default"], "")
-            _ = [value async for value in graph.stream(ChatRequest(messages=[], message="确认候选", resume_token=paused.resume_token,
-                 human_input={"action": "submit", "values": {"origin_choice": "choice_1", "preference": "fewer_transfers", "display_options": []}}))]
-        request = next(call for call in fixture.calls if call.url.path == "/v1/transit/plan")
-        self.assertEqual(request.url.params["origin_lat"], "31.5")
-        self.assertEqual(request.url.params["strategy"], "1")
+            paused = (await run(graph, "安排出游"))[0]
+            output = [value async for value in graph.stream(ChatRequest(messages=[], message="取消", resume_token=paused.resume_token,
+                human_input={"action": "cancel", "values": {}}))]
+        self.assertIn("已取消", "".join(output))
+        self.assertEqual(len(model.prompts), 1)
+        self.assertEqual(fixture.calls, [])
+        self.assertEqual(len(graph.checkpointer.storage), 0)
 
-    async def test_cancel_button_cleans_checkpoint_without_model_or_provider_call(self):
+    async def test_information_enough_has_no_implicit_card_or_extra_preferences(self):
         fixture = RoutingFixture()
+        model = PlanningModel(responses=[route_call("complete", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="完成路线。")])
         async with fixture.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[route_call("cancel-card", city="上海")]),
-                              create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            paused = (await run(graph, "规划路线"))[0]
-            output = [value async for value in graph.stream(ChatRequest(messages=[], message="按钮操作", resume_token=paused.resume_token,
-                      human_input={"action": "cancel", "values": {}}))]
-            self.assertIn("已取消", "".join(output))
-            self.assertEqual(fixture.calls, [])
-            self.assertEqual(graph.pending.entries, {})
-            self.assertEqual(len(graph.checkpointer.storage), 0)
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            result = await run(graph, "规划路线")
+        self.assertFalse(any(isinstance(item, InputRequired) for item in result))
+        self.assertEqual("".join(result), "完成路线。")
 
-    def test_custom_choice_requires_text_and_rejects_hidden_values(self):
-        pending = ambiguous_input({"field": "origin", "message": "请选择起点", "candidates": [{"name": "人民广场", "address": "黄浦区"}]})
-        for values in [{"origin_choice": "custom"}, {"origin_choice": "choice_0", "origin": "hidden change"}]:
-            with self.assertRaises(ChatError):
-                validate_submission(pending, values)
-        result = validate_submission(pending, {"origin_choice": "custom", "origin": " 另一个地点 "})
-        self.assertEqual(result["origin"], "另一个地点")
+    async def test_bad_tool_arguments_return_to_agent_instead_of_creating_fixed_card(self):
+        fixture = RoutingFixture()
+        model = RecordingModel(responses=[route_call("bad", city="上海"),
+            route_call("fixed", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="已按历史补齐。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            result = await run(graph, "根据之前信息继续")
+        self.assertFalse(any(isinstance(item, InputRequired) for item in result))
+        self.assertIn("invalid_arguments", str(model.prompts[1]))
+        self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
 
-    def test_structured_submission_requires_resume_capability(self):
+    async def test_mixed_batch_pauses_before_any_business_side_effect(self):
+        fixture = RoutingFixture()
+        call = ask_call("ask", [text_field("meeting_place", "集合地点")])
+        call.tool_calls.extend(route_call("not-yet", city="上海", origin="人民广场", destination="虹桥火车站").tool_calls)
+        async with fixture.client() as client:
+            graph = ChatGraph(PlanningModel(responses=[call]), create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            result = await run(graph, "先确认集合地点")
+        self.assertEqual(result[0].fields, ["meeting_place"])
+        self.assertEqual(fixture.calls, [])
+
+    async def test_malformed_card_is_repaired_by_agent_without_template_fallback(self):
+        fixture = RoutingFixture()
+        model = PlanningModel(responses=[ask_call("bad", [text_field("constructor")]),
+            ask_call("repaired", [text_field("trip_days", "出行天数")])])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            output = await run(graph, "确认信息")
+        self.assertEqual(output[0].fields, ["trip_days"])
+        self.assertEqual(fixture.calls, [])
+
+    def test_conditions_defaults_and_controls_checked_without_business_field_whitelist(self):
+        fields = [{"key": "transport", "type": "single_select", "label": "交通方式", "options": [
+            {"value": "bus", "label": "公交"}, {"value": "other", "label": "其他"}]},
+            text_field("transport_note", "补充说明", visible_when={"field": "transport", "value": "other"})]
+        pending = HumanInputRequest.model_validate({"question": "选择方式", "card": {"title": "出行方式", "fields": fields}}).pending()
+        for values in [{"transport": "other"}, {"transport": "bus", "transport_note": "hidden"}]:
+            with self.assertRaises(ChatError): validate_submission(pending, values)
+        self.assertEqual(validate_submission(pending, {"transport": "other", "transport_note": " 步行 "})["transport_note"], "步行")
+        for invalid in [[text_field("constructor")], [text_field("budget"), text_field("budget")],
+                        [{**text_field("budget"), "type": "iframe"}], list(reversed(fields))]:
+            with self.assertRaises(ValidationError):
+                HumanInputRequest.model_validate({"question": "确认", "card": {"title": "确认", "fields": invalid}})
+
+    def test_submission_still_requires_resume_capability(self):
         with self.assertRaises(ValidationError):
             ChatRequest(messages=[], message="提交", human_input={"action": "submit", "values": {}})
-
-
-if __name__ == "__main__":
-    unittest.main()

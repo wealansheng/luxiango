@@ -1,6 +1,6 @@
 # Luxiango 首版聊天架构设计
 
-> 状态：首版工程已初始化，已实现聊天接口、流式页面、Agent 编排、交通服务接入及人机确认；真实模型端到端和微信真机验收待完成。
+> 状态：已实现聊天、路线规划、分步人机确认及可选博查联网兜底，并验证单例真实模型与博查联合查询；更多场景的检索质量和微信真机验收待完成。
 > 更新日期：2026-12-15。  
 > 首版目标：打通小程序聊天、后端 SSE 转发、Agent 编排和车来了服务调用。
 
@@ -28,6 +28,9 @@ flowchart LR
     GRAPH --> LLM[LangChain 与聊天模型]
     GRAPH -->|按需调用工具| TRANSIT[chelaile-api-server]
     TRANSIT --> UPSTREAM[车来了上游]
+    GRAPH -->|不支持/无覆盖/空结果/故障或攻略| WEB[博查 Web Search]
+    WEB --> EVIDENCE[筛选证据与来源]
+    EVIDENCE --> GRAPH
     AGENT -. SSE 业务事件 .-> BACKEND
     BACKEND -. SSE .-> EDGE
     EDGE -. SSE .-> MINI
@@ -36,7 +39,7 @@ flowchart LR
 - 小程序使用 uni-app、Vue 3、TypeScript，通过后端完成聊天交互。
 - 后端使用 Java、Spring Boot，负责参数校验、Agent 调用和 SSE 响应，不重复实现模型编排。
 - Agent 使用 Python、FastAPI、LangChain、LangGraph，负责本轮对话处理和交通工具调用。
-- Agent 通过 HTTP 适配车来了服务；小程序不直接访问模型、Agent 或交通服务。
+- Agent 通过独立 HTTP 客户端适配车来了和博查；小程序不直接访问模型、Agent、交通或搜索服务。联网默认关闭，启用方式见 [联网检索方案](WEB_SEARCH.md)。
 - 每个后端服务运行一个实例，普通请求使用请求内状态，人机确认使用单进程内存检查点，不引入独立任务队列或 MCP 中间层。
 - 框架和运行时的具体版本在建立工程时验证并锁定，本文不预设未经验证的版本组合。
 
@@ -70,10 +73,10 @@ luxiango/
 │   └── src/luxiango_agents/
 │       ├── main.py
 │       ├── config.py
-│       ├── api/                      # 内部聊天接口与 SSE 输出
+│       ├── events.py                 # 对外业务事件
 │       ├── graph/                    # 状态、节点与编排
 │       ├── tools/                    # 交通查询工具
-│       ├── providers/                # 车来了 HTTP 适配
+│       ├── providers/                # 车来了与博查 HTTP 适配
 │       └── prompts/
 ├── chelaile-api-server/               # 按实际来源引入的服务或运行包
 ├── deploy/                           # 配置模板、Nginx 和 PM2 启动说明
@@ -101,30 +104,35 @@ luxiango/
 ```mermaid
 flowchart TD
     START[接收历史与本轮输入] --> UNDERSTAND[理解消息]
-    UNDERSTAND --> NEED{需要交通数据?}
-    NEED -->|否| ANSWER[生成文本回复]
-    NEED -->|是| COMPLETE{查询信息完整?}
-    COMPLETE -->|否| ASK[human_input 节点 interrupt]
+    UNDERSTAND --> DECISION{Agent 结构化决策}
+    DECISION -->|直接回答| ANSWER[生成文本回复]
+    DECISION -->|request_human_input| ASK[校验动态卡片并 interrupt]
     ASK --> WAIT[返回 input_required 和 done]
     WAIT -->|用户补充信息与 resume_token| RESUME[Command resume 恢复]
     RESUME --> UNDERSTAND
-    COMPLETE -->|是| TOOL[调用车来了工具]
+    DECISION -->|业务查询| CAPABILITY{能力路由}
+    CAPABILITY -->|同城当前公交地铁| TOOL[调用车来了工具]
+    CAPABILITY -->|跨城/未来日期/攻略/周边等| WEB[博查搜索与证据筛选]
     TOOL --> RESULT{调用结果}
     RESULT -->|成功| ANSWER
-    RESULT -->|地点需确认| ASK
-    RESULT -->|失败| FAILURE[输出错误事件]
+    RESULT -->|地点需确认或参数无效| UNDERSTAND
+    RESULT -->|无覆盖/空结果/故障且搜索启用| WEB
+    RESULT -->|错误且无法兜底| FAILURE[输出错误事件]
+    WEB --> ANSWER
     ANSWER --> STREAM[输出回复增量与完成事件]
 ```
 
-LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。普通请求使用页面提交的历史启动新图线程，完成后清理检查点；路线规划缺少城市、起点、终点或需要消歧时，使用 `interrupt()` 和 `InMemorySaver` 保留暂停状态。
+LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。Agent 自主决定是否需要人机交互，以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
 
-用户下一轮仍通过原聊天接口发送文本，并携带页面保存的 `resume_token`，Agent 调用 `Command(resume=...)` 恢复原图线程。已收集的城市和端点会合并到新工具参数中；仍有缺失则再次暂停，并更换恢复凭据。同名地点也通过该流程确认。暂停节点在恢复时重新执行，节点内不包含交通查询，避免恢复本身重复执行查询。
+用户下一轮通过原聊天接口提交文本或 `human_input.values`，并携带 `resume_token`，通过 `Command(resume=...)` 恢复原线程。结构化值连同卡片标签和选项交还 Agent，由它决定继续追问、调用业务工具或回答，不按字段名称自动合并路线参数。暂停节点重放前不执行外部查询。
 
-页面同时支持输入框上方的分步确认卡片：每次只显示一个输入框、单选或多选控件，展示动态进度（如 `1/3`、`2/3`），支持上一步、下一步及取消。切换步骤保留值，只校验当前项；最后一步才提交全部可见字段。服务端依据检查点保存的卡片校验结构化值，直接合并起终点及偏好，候选选项映射到保存的真实地点，不要求模型再次解析表单。回复展示信息的多选结果传给最终回复节点。选择“其他地点”时增加手动输入步骤，总步数随可见字段变化。
+页面卡片每次只显示一项文本、单选或多选，展示动态进度并保留上一步、下一步、取消和最终提交。字段键、标签、顺序、必填项、默认值与选项来自 Agent；条件项随可见性变化调整总步数。前后端只校验通用结构和保存的选项，不限定业务字段。详见 [自主人机交互](HUMAN_IN_LOOP.md)。
 
 恢复凭据由服务端随机生成、每次使用后失效，不向客户端暴露内部线程 ID。暂停默认 15 分钟过期、最多 128 个，过期状态在后续请求时清理；取消、失败及完成后清理对应图线程。服务重启后未完成确认失效，页面需重新发送需求。不引入独立恢复端点或持久化数据库。
 
 交通工具只开放已验证的能力，参数、字段归一化和必要校验由代码负责。交通事实来自工具返回值；工具失败或能力不支持时明确说明，不能由模型编造查询结果。超出服务能力的请求可以通过正常文本解释边界。
+
+搜索启用时，无覆盖、空结果和交通故障自动转入博查；攻略、景点、周边信息可直接搜索。是否需要先确认城市、日期、地点或其他信息由 Agent 根据上下文判断，不通过搜索猜测地点。网页参考与交通事实分开表述，附来源及检索时间；详见 [联网检索方案](WEB_SEARCH.md)。
 
 ## 5. 最小聊天接口
 
@@ -158,7 +166,7 @@ LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分
 
 示例凭据只表示格式，真实值必须来自服务端。未知、过期、重启前或已使用的凭据返回 `HITL_EXPIRED` 错误；发送“取消”可结束正在等待的信息确认。
 
-卡片最终提交也使用同一接口，附加 `human_input`，必须同时携带 `resume_token`。`message` 保留非空的可读摘要，结构化值作为恢复依据。例如仅缺起点时：
+卡片最终提交也使用同一接口，附加 `human_input` 和 `resume_token`。`message` 保留可读摘要，`values` 保留原始类型。以下仅为 Agent 已生成起点、偏好及展示选项时的提交示例，不代表固定表单：
 
 ```json
 {
@@ -206,7 +214,9 @@ LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分
 | 事件 | `data` 字段 | 行为 |
 | --- | --- | --- |
 | `answer_delta` | `{"content":"文本片段"}` | 追加到本轮助手回复，允许重复出现 |
-| `input_required` | `question`、`fields`、`resume_token`、可选 `card` | 图已暂停等待补充，`fields` 为缺失地点字段名，`card.fields` 为按顺序展示的控件描述 |
+| `status` | `stage`、`message` | 显示联网查询或整理回复阶段，不追加正文或结束流 |
+| `sources` | `sources[]` | 本轮依据的最多五个网页来源，含编号、标题、URL、站点、检索时间和可选发布时间 |
+| `input_required` | `question`、`fields`、`resume_token`、`card` | Agent 请求交互，`fields` 从卡片键派生，最多八个自定义安全字段，`card.fields` 为有序控件；兼容旧事件无卡片格式 |
 | `done` | `{}` | 本轮成功结束，关闭流 |
 | `error` | `{"code":"错误码","message":"可读说明"}` | 本轮失败，保留已有文本并关闭流 |
 
@@ -232,7 +242,7 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 
 ```
 
-`done` 和 `error` 为互斥终止事件，每轮只发送一个；发送失败除外。流开始后不能再改成 HTTP 错误状态，模型、工具或内部连接异常统一用 `error` 表达。模型异常可使用 `MODEL_UNAVAILABLE`，执行超时可使用 `TIMEOUT`。
+`done` 和 `error` 为互斥终止事件，每轮只发送一个；发送失败除外。流开始后不能再改成 HTTP 错误状态。交通异常在搜索启用时先兜底，无法继续的模型、搜索或连接异常使用 `error`；有已取得事实的补充搜索失败会保留回答并说明。模型异常可使用 `MODEL_UNAVAILABLE`，搜索异常使用 `WEB_SEARCH_UNAVAILABLE` / `WEB_SEARCH_TIMEOUT`，整轮超时可使用 `TIMEOUT`。
 
 等待用户输入时先用 `answer_delta` 展示问题，再发送 `input_required`，最后发送 `done` 结束本次连接并释放执行额度。这里的 `done` 表示本次 HTTP 输出结束，图仍在内存中等待确认。页面保存恢复凭据并提示补充字段；只有 `done` 和 `error` 是流终止事件，`input_required` 本身不关闭接收。
 
@@ -277,6 +287,8 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 5. 在小程序发起对应问题时，能看到基于真实工具结果生成的文本回复；服务不可用时能收到明确错误。
 
 聊天当前支持城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁规划。规划工具自动解析城市与起终点，核验搜索结果的 GCJ-02 坐标；同名地点通过聊天让用户确认。支持推荐、少换乘、少步行，以及在已返回候选中按耗时排序，回复给出线路、上下车站、换乘、预计耗时和步行距离。未来指定时刻及实时到站仍未接入。
+
+上述未接入能力，以及跨城、时刻表、票价、攻略等可在开启博查后提供带来源的网页参考；不能将参考当作精确交通 API 结果，不提供实时余票或到站保证。
 
 ## 8. 配置、健康检查与最小启动
 

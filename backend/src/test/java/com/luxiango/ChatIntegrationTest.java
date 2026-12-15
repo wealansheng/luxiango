@@ -43,7 +43,23 @@ class ChatIntegrationTest {
                             {"key":"preference","type":"single_select","label":"偏好","required":true,"default":"recommended","options":[{"value":"recommended","label":"推荐","private":"secret"}]},
                             {"key":"display_options","type":"multi_select","label":"展示","required":false,"default":[],"options":[{"value":"walking","label":"步行"}]}]}
                             """.replace("\n", "");
-                    String events = request.contains("human-card") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
+                    String events = request.contains("search-events") ? """
+                            event: status
+                            data: {"stage":"web_search","message":"正在联网查询","private":"secret"}
+
+                            event: sources
+                            data: {"sources":[{"id":"1","title":"地铁公告","url":"https://www.shmetro.com/notice","site_name":"www.shmetro.com","retrieved_at":"2026-12-15T10:00:00+08:00","summary":"private","private":"secret"}]}
+
+                            event: answer_delta
+                            data: {"content":"联网检索参考 [1]"}
+
+                            event: done
+                            data: {}
+
+                            """
+                            : request.contains("bad-source") ? "event: sources\ndata: {\"sources\":[{\"id\":\"1\",\"title\":\"x\",\"url\":\"javascript:alert(1)\",\"site_name\":\"x\",\"retrieved_at\":\"2026-12-15T10:00:00+08:00\"}]}\n\n"
+                            : request.contains("date-card") ? "event: input_required\ndata: {\"question\":\"日期\",\"fields\":[\"travel_date\"],\"resume_token\":\"" + "a".repeat(43) + "\"}\n\nevent: done\ndata: {}\n\n"
+                            : request.contains("human-card") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"card\":" + card + "}\n\nevent: done\ndata: {}\n\n"
                             : request.contains("human-input") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"thread_id\":\"private\"}\n\n"
@@ -152,5 +168,26 @@ class ChatIntegrationTest {
         assertEquals(400, post("{\"messages\":[],\"message\":\"submit\",\"resume_token\":\"" + "a".repeat(43)
                 + "\",\"human_input\":{\"action\":\"unknown\",\"values\":{}}}").statusCode());
         assertEquals(before, CALLS.get());
+    }
+
+    @Test void forwardsPublicSearchEventsAndRejectsUnsafeSourceUrls() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"search-events\"}");
+        assertTrue(response.body().contains("event: status"));
+        assertTrue(response.body().contains("event: sources"));
+        assertTrue(response.body().contains("联网检索参考 [1]"));
+        assertTrue(response.body().contains("event: done"));
+        assertFalse(response.body().contains("summary"));
+        assertFalse(response.body().contains("private"));
+        assertFalse(response.body().contains("secret"));
+        var bad = post("{\"messages\":[],\"message\":\"bad-source\"}");
+        assertTrue(bad.body().contains("INVALID_STREAM"));
+        assertFalse(bad.body().contains("javascript:"));
+        assertFalse(bad.body().contains("event: done"));
+    }
+
+    @Test void forwardsDateConfirmationField() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"date-card\"}");
+        assertTrue(response.body().contains("travel_date"));
+        assertFalse(response.body().contains("event: error"));
     }
 }

@@ -58,13 +58,13 @@ function submit() {
 </script>
 
 <template>
-  <view class="human-card" role="region" aria-label="出行信息确认">
+  <view class="human-card" role="region" aria-label="信息确认">
     <view class="card-heading"><view><text class="card-eyebrow">待你确认</text><text class="card-title">{{ card.title }}</text></view><text class="step-count" :aria-label="`第${step + 1}步，共${fields.length}步`">{{ step + 1 }}/{{ fields.length }}</text></view>
     <view class="step-track" aria-hidden="true"><view class="step-progress" :style="{ width: `${(step + 1) / fields.length * 100}%` }" /></view>
     <text v-if="error" class="server-error" role="alert">{{ error }}</text>
     <scroll-view :key="current?.key" class="card-fields" scroll-y :style="{ height: bodyHeight }">
       <view v-for="field in activeFields" :id="`human-field-${field.key}`" :key="field.key" class="form-field">
-        <view class="field-label"><text>{{ field.label }}</text><text v-if="field.required" class="required" aria-label="必填">*</text><text v-else class="optional">可多选</text></view>
+        <view class="field-label"><text>{{ field.label }}</text><text v-if="field.required" class="required" aria-label="必填">*</text><text v-else class="optional">{{ field.type === 'multi_select' ? '可多选' : '选填' }}</text></view>
         <input v-if="field.type === 'text'" :value="values[field.key]" class="field-input" :class="{ invalid: errors[field.key] }" :placeholder="field.placeholder" :maxlength="field.max_length" :disabled="busy" :aria-label="field.label" :confirm-type="lastStep ? 'done' : 'next'" @input="changed(field.key, $event)" @blur="touch(field.key)" @confirm="advance" />
         <radio-group v-else-if="field.type === 'single_select'" class="options" :class="{ stacked: field.options.some(option => option.description) }" :aria-label="field.label" @change="changed(field.key, $event)">
           <label v-for="option in field.options" :key="option.value" class="option" :class="{ selected: selected(field.key, option.value), disabled: busy }">

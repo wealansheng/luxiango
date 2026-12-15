@@ -9,6 +9,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 
+/** 通过服务端内部凭据连接 Agent，返回输入流供控制器逐帧转发。 */
 @Component
 public class AgentClient {
     private final HttpClient client;
@@ -21,6 +22,7 @@ public class AgentClient {
     }
 
     public HttpResponse<InputStream> open(byte[] body) throws IOException, InterruptedException {
+        // 请求头等待与流接收分开控制；收到响应头后由控制器执行整轮和空闲超时检查。
         var request = HttpRequest.newBuilder(URI.create(properties.agentBaseUrl().replaceAll("/+$", "")
                         + "/internal/v1/chat/stream"))
                 .header("Content-Type", "application/json")
@@ -28,6 +30,7 @@ public class AgentClient {
                 .header("Authorization", "Bearer " + properties.agentApiToken())
                 .timeout(properties.headersTimeout())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        // 不聚合完整响应体，保证模型增量和业务事件能及时抵达小程序。
         return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
     }
 }

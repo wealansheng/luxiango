@@ -9,10 +9,13 @@ export type HumanField = HumanFieldBase & (
   | { type: 'multi_select'; options: HumanOption[]; default: string[] }
 );
 export interface HumanCard { title: string; fields: HumanField[]; submit_label: string; cancel_label: string }
-export interface HumanRequest { question: string; fields: ('city' | 'origin' | 'destination')[]; resume_token: string; card?: HumanCard }
+export interface HumanRequest { question: string; fields: string[]; resume_token: string; card?: HumanCard }
+export interface Source { id: string; title: string; url: string; site_name: string; published_at?: string; retrieved_at: string }
 export interface ChatRequest { messages: Message[]; message: string; resume_token?: string; human_input?: HumanSubmission }
 export type ChatEvent =
   | { type: 'answer_delta'; content: string }
+  | { type: 'status'; stage: 'web_search' | 'answer'; message: string }
+  | { type: 'sources'; sources: Source[] }
   | ({ type: 'input_required' } & HumanRequest)
   | { type: 'done' }
   | { type: 'error'; code: string; message: string };

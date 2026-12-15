@@ -1,4 +1,4 @@
-import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, StreamHandle } from '../types/chat';
+import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, Source, StreamHandle } from '../types/chat';
 import { cardFor, humanSummary, submittedValues, validateValues } from './human';
 
 export interface Turn {
@@ -10,6 +10,8 @@ export interface Turn {
   history: Message[];
   resumeToken?: string;
   humanSubmission?: HumanSubmission;
+  stage: string;
+  sources: Source[];
 }
 
 /** Page-local history and opaque resume capabilities; failed turns stay out of prompts. */
@@ -27,6 +29,9 @@ export class ChatSession {
 
   constructor(private readonly transport: ChatTransport) {}
 
+  // 发出回复后立即收起卡片；保留数据供校验失败时恢复，不占用聊天区域。
+  get showHumanInput(): boolean { return this.humanInput !== null && !this.busy; }
+
   send(text: string): boolean {
     return this.sendTurn(text);
   }
@@ -42,7 +47,7 @@ export class ChatSession {
 
   cancelHuman(): boolean {
     if (this.busy || !this.humanInput || !this.pendingResumeToken) return false;
-    return this.sendTurn('取消规划', this.humanInput.card ? { action: 'cancel', values: {} } : undefined);
+    return this.sendTurn('取消', this.humanInput.card ? { action: 'cancel', values: {} } : undefined);
   }
 
   private sendTurn(text: string, submission?: HumanSubmission): boolean {
@@ -52,7 +57,7 @@ export class ChatSession {
       { role: 'assistant' as const, content: turn.assistant },
     ]);
     const turn: Turn = { id: ++this.sequence, user: text.trim(), assistant: '', status: 'streaming', error: '', history,
-      resumeToken: this.pendingResumeToken, humanSubmission: submission };
+      resumeToken: this.pendingResumeToken, humanSubmission: submission, stage: '', sources: [] };
     this.turns.push(turn);
     this.run(turn.id);
     return true;
@@ -91,6 +96,8 @@ export class ChatSession {
     turn.assistant = '';
     turn.error = '';
     turn.status = 'streaming';
+    turn.stage = '';
+    turn.sources = [];
     this.busy = true;
     this.activeId = id;
     const previousInput = this.humanInput;
@@ -101,6 +108,7 @@ export class ChatSession {
     const fail = (message: string) => {
       if (this.activeId !== id || this.generation !== generation) return;
       turn.status = 'failed';
+      turn.stage = '';
       turn.error = message;
       this.busy = false;
       this.activeId = null;
@@ -116,6 +124,8 @@ export class ChatSession {
         onEvent: event => {
           if (this.activeId !== id || this.generation !== generation) return;
           if (event.type === 'answer_delta') turn.assistant += event.content;
+          else if (event.type === 'status') turn.stage = event.message;
+          else if (event.type === 'sources') turn.sources = event.sources;
           else if (event.type === 'input_required') {
             this.pendingResumeToken = event.resume_token;
             this.waitingFields = [...event.fields];
@@ -138,7 +148,7 @@ export class ChatSession {
           }
           else if (!turn.assistant) fail('没有收到有效回复，请重试。');
           else {
-            turn.status = 'complete'; this.busy = false; this.activeId = null;
+            turn.status = 'complete'; turn.stage = ''; this.busy = false; this.activeId = null;
             if (!nextInput) { this.humanInput = null; this.waitingFields = []; this.pendingResumeToken = undefined; }
           }
         },

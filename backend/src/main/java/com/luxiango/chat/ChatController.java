@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
+/** 对外聊天网关：校验请求、限制并发，按白名单转发 Agent 的 SSE 业务事件。 */
 @RestController
 public class ChatController {
     private final AgentClient agent;
@@ -30,6 +31,7 @@ public class ChatController {
     private final ChatProperties properties;
     private final ExecutorService readers;
     private final Semaphore permits;
+    // 读取任务与响应线程间传递帧和连接结束信号；正常完成仍必须收到业务 done 事件。
     private record Item(SseReader.Frame frame, boolean ended, boolean failed) {}
 
     public ChatController(AgentClient agent, ObjectMapper json, ChatProperties properties, ExecutorService readers) {
@@ -50,6 +52,7 @@ public class ChatController {
         if (request.getContentLengthLong() > properties.maxBodyBytes()) {
             error(response, 413, "PAYLOAD_TOO_LARGE", "请求内容过大。"); return;
         }
+        // 即使请求没有 Content-Length，也通过多读一个字节识别超限请求体。
         byte[] body = request.getInputStream().readNBytes(properties.maxBodyBytes() + 1);
         if (body.length > properties.maxBodyBytes()) { error(response, 413, "PAYLOAD_TOO_LARGE", "请求内容过大。"); return; }
         try {
@@ -58,11 +61,13 @@ public class ChatController {
         } catch (Exception ignored) {
             error(response, 400, "INVALID_REQUEST", "消息格式无效或超出上下文限制，请缩短消息或新建对话。"); return;
         }
+        // 不排队等待执行额度，避免客户端占着连接却迟迟得不到响应。
         if (!permits.tryAcquire()) { error(response, 503, "SERVICE_BUSY", "服务繁忙，请稍后重试。"); return; }
         try {
             var upstream = agent.open(body);
             try (InputStream input = upstream.body()) {
                 if (upstream.statusCode() != 200) {
+                    // Agent 接受请求前仍可返回 HTTP 错误；内部鉴权等细节统一映射为上游不可用。
                     int status = Set.of(400, 413).contains(upstream.statusCode()) ? upstream.statusCode() : 502;
                     error(response, status, status == 400 ? "INVALID_REQUEST" : status == 413 ? "PAYLOAD_TOO_LARGE" : "AGENT_UNAVAILABLE",
                             status == 400 ? "消息格式无效或上下文过长，请新建对话。" : status == 413 ? "请求内容过大。" : "Agent 服务暂时不可用，请检查配置。");
@@ -81,11 +86,13 @@ public class ChatController {
         } catch (IOException ignored) {
             if (!response.isCommitted()) error(response, 502, "AGENT_UNAVAILABLE", "Agent 服务连接失败。");
         } finally {
+            // 成功、异常及客户端断线都归还执行额度。
             permits.release();
         }
     }
 
     private void proxy(InputStream input, HttpServletResponse response) throws IOException, InterruptedException {
+        // 有界队列提供背压，避免上游过快或下游过慢时无限缓存流内容。
         var queue = new ArrayBlockingQueue<Item>(32);
         Future<?> reader = readers.submit(() -> {
             try {
@@ -103,10 +110,11 @@ public class ChatController {
         long deadline = System.nanoTime() + properties.requestTimeout().toNanos();
         long lastActivity = System.nanoTime();
         try {
-            // Commit only after the Agent has accepted the request; flush even before model output.
+            // Agent 接受请求后才提交 SSE 响应头；首条注释立即刷新，让前端及时进入接收状态。
             write(response, ": connected\n\n");
             while (true) {
                 long now = System.nanoTime();
+                // 同时受整轮截止、上游空闲和心跳间隔约束；发送心跳不会重置上游空闲预算。
                 long wait = Math.min(properties.heartbeatInterval().toNanos(),
                         Math.min(deadline - now, properties.idleTimeout().toNanos() - (now - lastActivity)));
                 if (wait <= 0) {
@@ -116,6 +124,7 @@ public class ChatController {
                 if (item == null) { write(response, ": ping\n\n"); continue; }
                 lastActivity = System.nanoTime();
                 if (item.ended()) {
+                    // 上游直接 EOF 不等于成功，缺少 done/error 时按流中断处理。
                     emit(response, "error", Map.of("code", "STREAM_INTERRUPTED", "message", "回复连接中断，请重试。")); return;
                 }
                 SseReader.Frame frame = item.frame();
@@ -125,14 +134,17 @@ public class ChatController {
                     boolean valid = data != null && data.isObject() && switch (frame.event()) {
                         case "answer_delta" -> data.has("content") && data.get("content").isString();
                         case "input_required" -> validInputRequired(data);
+                        case "status", "sources" -> true; // 具体载荷在下方进行限额校验并重建。
                         case "done" -> data.isEmpty();
                         case "error" -> data.has("code") && data.get("code").isString()
                                 && data.has("message") && data.get("message").isString();
                         default -> false;
                     };
                     if (!valid) throw new IllegalArgumentException();
-                    // Rebuild only public fields; never forward extra internal payloads.
+                    // 只重建对外字段，不泄露内部线程、原始工具结果或新增的私有载荷。
                     if (frame.event().equals("answer_delta")) emit(response, "answer_delta", Map.of("content", data.get("content").asString()));
+                    else if (frame.event().equals("status")) emit(response, "status", SearchEventContracts.status(data));
+                    else if (frame.event().equals("sources")) emit(response, "sources", SearchEventContracts.sources(data));
                     else if (frame.event().equals("input_required")) {
                         var output = new java.util.LinkedHashMap<String, Object>();
                         output.put("question", data.get("question").asString()); output.put("fields", data.get("fields"));
@@ -147,24 +159,18 @@ public class ChatController {
                 }
             }
         } finally {
+            // 下游退出后立即取消读取并关闭上游连接，避免后台继续占用资源。
             reader.cancel(true);
             input.close();
         }
     }
 
     private boolean validInputRequired(JsonNode data) {
-        if (!data.has("question") || !data.get("question").isString()
-                || !data.has("resume_token") || !data.get("resume_token").isString()
-                || !data.get("resume_token").asString().matches("[A-Za-z0-9_-]{43}")
-                || !data.has("fields") || !data.get("fields").isArray()
-                || data.get("fields").isEmpty() || data.get("fields").size() > 3) return false;
-        for (var field : data.get("fields")) {
-            if (!field.isString() || !Set.of("city", "origin", "destination").contains(field.asString())) return false;
-        }
-        return true;
+        return HumanInputContracts.validRequest(data);
     }
 
     private void error(HttpServletResponse response, int status, String code, String message) throws IOException {
+        // 响应头已提交后不能再切换 HTTP 状态，流内错误由 proxy 通过 error 事件表达。
         if (response.isCommitted()) return;
         response.resetBuffer();
         response.setStatus(status);
@@ -178,6 +184,7 @@ public class ChatController {
     }
 
     private void write(HttpServletResponse response, String text) throws IOException {
+        // 每帧主动刷新，避免容器输出缓冲让增量回复变成一次性显示。
         response.getOutputStream().write(text.getBytes(StandardCharsets.UTF_8));
         response.flushBuffer();
     }

@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # 从当前服务目录读取 .env，进程环境变量优先；密钥使用 SecretStr 避免常规输出泄露。
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     agent_api_token: SecretStr = SecretStr("")
@@ -11,6 +12,7 @@ class Settings(BaseSettings):
     model_api_key: SecretStr = SecretStr("")
     chelaile_base_url: str = "http://127.0.0.1:8787"
     chelaile_api_key: SecretStr = SecretStr("")
+    # 请求与上下文预算分开控制：HTTP 体积按字节，消息内容按字符计数。
     max_body_bytes: int = Field(65536, ge=1024)
     max_history_messages: int = Field(40, ge=0, le=200)
     max_message_chars: int = Field(8000, ge=1)
@@ -18,11 +20,23 @@ class Settings(BaseSettings):
     max_tool_calls: int = Field(4, ge=1, le=20)
     max_output_tokens: int = Field(1024, ge=1)
     max_concurrent_requests: int = Field(8, ge=1)
+    # 人机确认只保存在当前进程内；限制暂停数量和存活时间，不提供持久化恢复。
     max_pending_inputs: int = Field(128, ge=1, le=10000)
     human_input_ttl_seconds: float = Field(900, gt=0)
     request_timeout_seconds: float = Field(120, gt=0)
     provider_timeout_seconds: float = Field(20, gt=0)
+    # 联网默认关闭；搜索累计预算与单次超时独立，并受整轮请求超时约束。
+    web_search_enabled: bool = False
+    bocha_api_key: SecretStr = SecretStr("")
+    bocha_base_url: str = "https://api.bocha.cn"
+    web_search_timeout_seconds: float = Field(8, gt=0, le=30)
+    web_search_budget_seconds: float = Field(20, gt=0, le=60)
+    web_search_max_calls: int = Field(2, ge=1, le=2)
+    web_search_max_results: int = Field(5, ge=1, le=5)
+    web_search_official_domains: str = "gov.cn,12306.cn,shmetro.com,bjsubway.com,dpm.org.cn"
 
     @property
     def ready(self) -> bool:
-        return bool(self.agent_api_token.get_secret_value() and self.model_api_key.get_secret_value())
+        # 搜索关闭时不强制配置博查；就绪检查只验证配置，不消耗模型或搜索额度。
+        return bool(self.agent_api_token.get_secret_value() and self.model_api_key.get_secret_value()
+                    and (not self.web_search_enabled or self.bocha_api_key.get_secret_value()))

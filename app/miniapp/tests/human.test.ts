@@ -12,6 +12,23 @@ const card: HumanCard = { title: '出行信息', submit_label: '提交', cancel_
     options: [{ value: 'walking', label: '步行距离' }, { value: 'alternatives', label: '其他方案' }] },
 ] };
 
+test('agent-defined fields render and retain arbitrary typed values without a business whitelist', () => {
+  const custom = parseHumanCard({ title: '安排游玩', submit_label: '确认', cancel_label: '取消', fields: [
+    { key: 'budget_1', type: 'text', label: '预算', required: true, default: '', max_length: 100 },
+    { key: 'pace', type: 'single_select', label: '节奏', required: true, default: 'relaxed', options: [{ value: 'relaxed', label: '轻松' }] },
+    { key: 'interests', type: 'multi_select', label: '兴趣', required: false, default: [], options: [{ value: 'food', label: '美食' }] },
+  ] });
+  const values = { ...initialValues(custom), budget_1: ' 200 ', interests: ['food'] };
+  assert.deepEqual(validateValues(custom, values), {});
+  assert.deepEqual(submittedValues(custom, values), { budget_1: '200', pace: 'relaxed', interests: ['food'] });
+  assert.match(humanSummary(custom, values), /轻松/);
+  const multiple = parseHumanCard({ title: '选择兴趣', submit_label: '提交', cancel_label: '取消', fields: [
+    { key: 'interests', type: 'multi_select', label: '兴趣', required: false, default: [],
+      options: ['a', 'b', 'c', 'd', 'e'].map(value => ({ value, label: value })) },
+  ] });
+  assert.match(validateValues(multiple, { interests: ['a', 'b', 'c', 'd', 'e'] }).interests, /最多选择4项/);
+});
+
 test('card schema supports text, radio and multi select and rejects executable or unknown shapes', () => {
   assert.equal(parseHumanCard(card).fields.length, 3);
   for (const field of [{ key: '__proto__', type: 'text', label: 'bad', required: true, max_length: 10, default: '' },
@@ -60,25 +77,33 @@ function setup() {
   return { session, calls };
 }
 
-test('form submit sends structured values, blocks duplicate clicks and removes card on completion', () => {
+test('form submit immediately hides the card, blocks duplicate clicks and removes it on completion', () => {
   const { session, calls } = setup();
+  assert.equal(session.showHumanInput, true);
   assert.equal(session.submitHuman({ origin: '' }), false);
+  assert.equal(session.showHumanInput, true);
   assert.equal(calls.length, 1);
   assert.equal(session.submitHuman({ origin: '人民广场', preference: 'less_walking', display_options: ['walking'] }), true);
+  assert.equal(session.showHumanInput, false);
+  assert.ok(session.humanInput); // Hidden instead of discarded, so validation errors can restore the same form.
   assert.equal(session.submitHuman({ origin: 'duplicate' }), false);
   assert.equal(calls[1].request.resume_token, 'a'.repeat(43));
   assert.deepEqual(calls[1].request.human_input, { action: 'submit', values: { origin: '人民广场', preference: 'less_walking', display_options: ['walking'] } });
   calls[1].callbacks.onEvent({ type: 'answer_delta', content: '路线结果' });
+  assert.equal(session.showHumanInput, false);
   calls[1].callbacks.onEvent({ type: 'done' });
   assert.equal(session.humanInput, null);
+  assert.equal(session.showHumanInput, false);
 });
 
 test('server form validation preserves card and capability so corrected values can be resubmitted', () => {
   const { session, calls } = setup();
   session.submitHuman({ origin: '人民广场' });
+  assert.equal(session.showHumanInput, false);
   calls[1].callbacks.onEvent({ type: 'error', code: 'HITL_VALIDATION', message: '请确认地点' });
   assert.equal(session.humanInput?.resume_token, 'a'.repeat(43));
   assert.equal(session.humanError, '请确认地点');
+  assert.equal(session.showHumanInput, true);
   assert.equal(session.submitHuman({ origin: '人民广场地铁站' }), true);
   assert.equal(calls[2].request.resume_token, 'a'.repeat(43));
 });
@@ -86,9 +111,11 @@ test('server form validation preserves card and capability so corrected values c
 test('cancel button resumes cancellation and expired structured submits can retry without stale payload', () => {
   const { session, calls } = setup();
   assert.equal(session.cancelHuman(), true);
+  assert.equal(session.showHumanInput, false);
   assert.deepEqual(calls[1].request.human_input, { action: 'cancel', values: {} });
   calls[1].callbacks.onEvent({ type: 'error', code: 'HITL_EXPIRED', message: '过期' });
   assert.equal(session.humanInput, null);
+  assert.equal(session.showHumanInput, false);
   session.retry(session.turns[1].id);
   assert.equal(calls[2].request.resume_token, undefined);
   assert.equal(calls[2].request.human_input, undefined);
@@ -98,7 +125,21 @@ test('network failure keeps a usable card instead of leaving enabled buttons wit
   const { session, calls } = setup();
   session.submitHuman({ origin: '人民广场' });
   calls[1].callbacks.onError(new Error('网络中断'));
+  assert.equal(session.showHumanInput, true);
   assert.equal(session.humanInput?.resume_token, 'a'.repeat(43));
   assert.equal(session.submitHuman({ origin: '人民广场' }), true);
   assert.equal(calls[2].request.resume_token, 'a'.repeat(43));
+});
+
+test('a new agent question appears after the resumed turn completes, without reopening the submitted card', () => {
+  const { session, calls } = setup();
+  session.submitHuman({ origin: '人民广场' });
+  assert.equal(session.showHumanInput, false);
+  calls[1].callbacks.onEvent({ type: 'answer_delta', content: '还需要确认游玩节奏' });
+  calls[1].callbacks.onEvent({ type: 'input_required', question: '确认节奏', fields: ['pace'], resume_token: 'b'.repeat(43),
+    card: { ...card, fields: [card.fields[1]] } });
+  assert.equal(session.showHumanInput, false);
+  calls[1].callbacks.onEvent({ type: 'done' });
+  assert.equal(session.showHumanInput, true);
+  assert.equal(session.humanInput?.resume_token, 'b'.repeat(43));
 });

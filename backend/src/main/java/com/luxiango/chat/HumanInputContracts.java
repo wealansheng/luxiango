@@ -7,16 +7,32 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
-/** Bound and whitelist interactive form payloads crossing the public SSE boundary. */
+/** 校验人机确认表单，并按白名单重建允许暴露给前端的卡片字段。 */
 public final class HumanInputContracts {
+    /** 字段名由 Agent 自定义，只约束格式、保留键和数量，不限定业务含义。 */
+    public static boolean fieldKey(String key) {
+        return key != null && key.matches("[a-z][a-z0-9_]{0,39}") && !Set.of("constructor", "prototype").contains(key);
+    }
+
+    public static boolean validRequest(JsonNode data) {
+        if (!string(data.get("question"), 600) || !string(data.get("resume_token"), 43)
+                || !data.get("resume_token").asString().matches("[A-Za-z0-9_-]{43}")) return false;
+        var fields = data.get("fields");
+        if (fields == null || !fields.isArray() || fields.isEmpty() || fields.size() > 8) return false;
+        var keys = new HashSet<String>();
+        for (var key : fields) if (!key.isString() || !fieldKey(key.asString()) || !keys.add(key.asString())) return false;
+        return true;
+    }
+
     public static boolean validSubmission(JsonNode input) {
+        // 网关只校验动作、类型和体积；必填项、条件项及候选值由 Agent 按保存的卡片校验。
         if (!input.isObject() || input.size() > 2 || !string(input.get("action"), 10)
                 || !Set.of("submit", "cancel").contains(input.get("action").asString())) return false;
         var values = input.get("values");
         if (values == null) return input.size() == 1;
         if (!values.isObject() || values.size() > 8) return false;
         for (String key : values.propertyNames()) {
-            if (!key.matches("[a-z_]{1,40}")) return false;
+            if (!fieldKey(key)) return false;
             var value = values.get(key);
             if (value.isString()) { if (!string(value, 160)) return false; }
             else if (value.isArray() && value.size() <= 4) {
@@ -27,6 +43,7 @@ public final class HumanInputContracts {
     }
 
     public static Map<String, Object> publicCard(JsonNode card) {
+        // 不直接透传上游对象，避免候选内部元数据或未来新增字段进入公开接口。
         require(card != null && card.isObject() && string(card.get("title"), 80)
                 && string(card.get("submit_label"), 40) && string(card.get("cancel_label"), 40));
         var fields = card.get("fields");
@@ -38,7 +55,8 @@ public final class HumanInputContracts {
                     && string(field.get("type"), 20) && field.has("required") && field.get("required").isBoolean());
             String key = field.get("key").asString();
             String type = field.get("type").asString();
-            require(key.matches("[a-z_]{1,40}") && keys.add(key) && !Set.of("__proto__", "constructor", "prototype").contains(key));
+            // 禁止原型相关键名，并要求同一卡片内的字段键唯一。
+            require(fieldKey(key) && keys.add(key));
             var shaped = new LinkedHashMap<String, Object>();
             shaped.put("key", key); shaped.put("type", type); shaped.put("label", field.get("label").asString());
             shaped.put("required", field.get("required").asBoolean());
@@ -63,6 +81,7 @@ public final class HumanInputContracts {
                     cleanOptions.add(clean);
                 }
                 shaped.put("options", cleanOptions);
+                // 默认选择必须来自已声明选项，不能注入额外候选或任意组件。
                 var defaults = field.get("default");
                 if (type.equals("single_select")) require(string(defaults, 40)
                         && (defaults.asString().isEmpty() || optionKeys.contains(defaults.asString())));
@@ -73,6 +92,7 @@ public final class HumanInputContracts {
             }
             shaped.put("default", field.get("default"));
             if (field.has("visible_when")) {
+                // 条件显示只传关联字段和值，实际分步显示由前端处理。
                 var when = field.get("visible_when");
                 require(when.isObject() && string(when.get("field"), 40) && string(when.get("value"), 40));
                 shaped.put("visible_when", Map.of("field", when.get("field").asString(), "value", when.get("value").asString()));

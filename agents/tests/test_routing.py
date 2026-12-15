@@ -147,13 +147,14 @@ class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
 
     async def test_ambiguous_route_skips_other_calls_and_keeps_tool_protocol_valid(self):
+        from test_human import ask_call
         fixture = RoutingFixture()
         fixture.start.append(place("人民广场", 31.5, 121.5, "浦东新区"))
         model = PlanningModel(responses=[AIMessage(content="", tool_calls=[
             {"name": "plan_transit_route", "args": {"city": "上海", "origin": "人民广场", "destination": "虹桥火车站"},
              "id": "route", "type": "tool_call"},
             {"name": "search_transit", "args": {"city_id": "034", "keyword": "must-not-run"},
-             "id": "extra", "type": "tool_call"}]), AIMessage(content="请确认是哪个人民广场？")])
+             "id": "extra", "type": "tool_call"}]), ask_call("confirm", question="请确认是哪个人民广场？")])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             output = [part async for part in graph.stream(ChatRequest(messages=[], message="规划路线"))]

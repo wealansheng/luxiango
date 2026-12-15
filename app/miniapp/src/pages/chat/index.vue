@@ -4,19 +4,22 @@ import { onHide, onUnload } from '@dcloudio/uni-app';
 import { ChatSession } from '../../api/session';
 import { openChatStream } from '../../platform/stream';
 import HumanInputCard from '../../components/HumanInputCard.vue';
+import SourceReferences from '../../components/SourceReferences.vue';
+import { cardFor } from '../../api/human';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
 const bottom = ref('');
 const canSend = computed(() => !!draft.value.trim() && !session.busy);
-const waitingLabel = computed(() => session.waitingFields.map(field => ({ city: '城市', origin: '起点', destination: '终点' }[field])).join('、'));
+const waitingLabel = computed(() => session.showHumanInput && session.humanInput ? cardFor(session.humanInput).fields
+  .filter(field => !field.visible_when).map(field => field.label).join('、') : '');
 const suggestions = ['查询上海 71 路公交', '人民广场有哪些站点？', '支持查询哪些城市？'];
 
 function send(text = draft.value) {
   if (session.send(text)) draft.value = '';
 }
 function newChat() { session.reset(); draft.value = ''; }
-watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}`).join(''), session.humanInput?.resume_token], async () => {
+watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.sources.length}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
   await nextTick();
   bottom.value = 'chat-bottom';
@@ -58,7 +61,8 @@ onUnload(() => session.dispose());
           <view class="assistant-message">
             <view class="assistant-label"><view class="assistant-mark" /> 路享 Go</view>
             <text v-if="turn.assistant" class="answer" selectable>{{ turn.assistant }}</text>
-            <view v-if="turn.status === 'streaming'" class="replying"><view class="typing-dot" /><text>{{ turn.assistant ? '正在回复' : '正在想一想' }}</text></view>
+            <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
+            <SourceReferences v-if="turn.sources.length" :sources="turn.sources" />
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>
               <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy" @tap="session.retry(turn.id)">重新发送 ↗</button>
@@ -70,7 +74,7 @@ onUnload(() => session.dispose());
     </scroll-view>
 
     <view class="composer-area">
-      <HumanInputCard v-if="session.humanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event)" @cancel="session.cancelHuman()" />
+      <HumanInputCard v-if="session.humanInput" v-show="session.showHumanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event)" @cancel="session.cancelHuman()" />
       <view class="composer-label">
         <text>{{ waitingLabel ? `请补充${waitingLabel}` : '聊聊你的出行' }}</text><text v-if="session.busy" class="composer-status">回复中…</text>
         <!-- #ifdef MP-WEIXIN -->
