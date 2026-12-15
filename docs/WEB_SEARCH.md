@@ -15,7 +15,10 @@ flowchart TD
     GATE -->|跨城/未来日期/攻略/景点/周边| WEB[博查 Web Search]
     TRANSIT --> RESULT{结果}
     RESULT -->|地点重名| PLAN
-    RESULT -->|无覆盖/空结果/无路线/故障| WEB
+    RESULT -->|规划无站点/无覆盖/无路线/故障| MAP[可选腾讯地图规划]
+    MAP -->|地点重名| PLAN
+    MAP -->|成功后补充/失败/未启用| WEB
+    MAP -->|有效路线| ANSWER
     RESULT -->|成功/同一地点| ANSWER[生成回复]
     WEB --> EVIDENCE[证据筛选与链接去重]
     EVIDENCE --> ANSWER
@@ -34,14 +37,16 @@ flowchart TD
 | `ok` | 保留结构化交通事实，无其他问题时不搜索 |
 | `needs_clarification`、地点重名 | 先确认具体地点，禁止用搜索擅自选择 |
 | 需要用户信息或选择 | Agent 自主输出结构化卡片后暂停，不能由缺字段规则自动触发 |
-| `no_coverage` | 城市明确但未覆盖，自动搜索，不强制换城市 |
-| `empty`、`no_routes` | 补充搜索，保留车来了未查到的事实 |
-| 地点查询 `place_not_found` | 没有可核验坐标，转为网页参考，不补造坐标 |
-| `TRANSIT_UNAVAILABLE` | 搜索启用时转为 `unavailable` 并兜底；未启用时维持原错误处理 |
+| `no_coverage` | 路线规划先尝试已启用的地图，再联网；不强制换城市 |
+| `empty`、`no_routes` | 规划尝试地图，随后补充搜索，保留原查询未查到的事实；普通站点搜索仍可联网补充 |
+| 地点查询 `place_not_found` | 规划时先用地图解析真实地点，无有效地点再转网页参考；不补造坐标 |
+| `TRANSIT_UNAVAILABLE` | 规划时先尝试已启用地图；未恢复则按既有搜索或错误流程处理 |
 | `same_place` | 正常说明无需乘车，不搜索 |
 | 参数错误、取消、恢复凭据过期、模型故障 | 原流程处理，不通过搜索掩盖错误 |
 
 `search_travel` 的内部参数为 `topic`、简短 `query`、可选 `city`、`origin`、`destination`、`travel_date`。跨城保留各自起终点，不套用单一城市；是否需要补充日期、城市、预算或其他信息，由 Agent 根据本次问题决定，不固定收集出行表单。
+
+地图兜底成功后的路线属于真实结构化结果，搜索仅补充参考。搜索失败仍保留路线，地图重名候选先 HITL，不用网页擅自选址。配置、`route` 事件及微信/H5 行为见 [腾讯地图接入](TENCENT_MAP.md)。
 
 人机交互沿用 `input_required`、`resume_token` 和 `human_input`；字段不设业务白名单，卡片来自 Agent 的结构化工具调用。卡片保持一次一项、前后切换保留值，提交后把原始类型和选项语义交还 Agent 重新判断。今天、明天、后天仍按 Asia/Shanghai 转为日期；其余日期描述按用户原文保留，不声称已完成精确时刻规划。详见 [自主人机交互](HUMAN_IN_LOOP.md)。
 

@@ -5,6 +5,8 @@ import { ChatSession } from '../../api/session';
 import { openChatStream } from '../../platform/stream';
 import HumanInputCard from '../../components/HumanInputCard.vue';
 import SourceReferences from '../../components/SourceReferences.vue';
+import RouteCard from '../../components/RouteCard.vue';
+import MarkdownContent from '../../components/MarkdownContent.vue';
 import { cardFor } from '../../api/human';
 
 const session = reactive(new ChatSession(openChatStream));
@@ -19,7 +21,7 @@ function send(text = draft.value) {
   if (session.send(text)) draft.value = '';
 }
 function newChat() { session.reset(); draft.value = ''; }
-watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.sources.length}`).join(''), session.humanInput?.resume_token], async () => {
+watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.sources.length}${!!turn.route}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
   await nextTick();
   bottom.value = 'chat-bottom';
@@ -60,9 +62,10 @@ onUnload(() => session.dispose());
           <view class="user-message"><text selectable>{{ turn.user }}</text></view>
           <view class="assistant-message">
             <view class="assistant-label"><image class="assistant-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" /> 路享 Go</view>
-            <text v-if="turn.assistant" class="answer" selectable>{{ turn.assistant }}</text>
+            <MarkdownContent v-if="turn.assistant" :content="turn.assistant" />
             <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
             <SourceReferences v-if="turn.sources.length" :sources="turn.sources" />
+            <RouteCard v-if="turn.route" :route="turn.route" />
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>
               <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy" @tap="session.retry(turn.id)">重新发送 ↗</button>
@@ -118,7 +121,7 @@ onUnload(() => session.dispose());
 .suggestion-index { color: #77879c; font-size: 10px; margin-right: 15px; font-variant-numeric: tabular-nums; }.suggestion-text { flex: 1; font-size: 14px; color: var(--ink); }.suggestion-arrow { color: var(--primary); font-size: 19px; margin-left: 10px; }
 .messages { padding: 24px 32px 8px; }.conversation-start { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; color: var(--muted); margin-bottom: 30px; }.start-dot { width: 4px; height: 4px; border-radius: 50%; background: #99abc2; }
 .turn { margin-bottom: 28px; }.user-message { background: #e8effd; color: #17396c; border-radius: 18px 18px 4px 18px; padding: 14px 18px; width: fit-content; max-width: 85%; margin-left: auto; font-size: 16px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
-.assistant-message { padding-top: 24px; }.assistant-label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }.assistant-mark { display: block; flex-shrink: 0; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }.answer { display: block; font-size: 16px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }.replying { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-height: 28px; margin-top: 6px; }.typing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: breathe 1.2s infinite; }
+.assistant-message { padding-top: 24px; }.assistant-label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }.assistant-mark { display: block; flex-shrink: 0; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }.replying { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-height: 28px; margin-top: 6px; }.typing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: breathe 1.2s infinite; }
 .failure { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; color: var(--error); font-size: 13px; line-height: 1.6; padding-top: 8px; }.retry { background: transparent; color: var(--primary); padding: 0 8px 0 0; font-size: 13px; line-height: 44px; cursor: pointer; }.retry[disabled] { opacity: .5; }
 .scroll-anchor { height: 10px; }.composer-area { flex-shrink: 0; padding: 14px 32px max(16px, env(safe-area-inset-bottom)); background: var(--background); }.composer-label { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin: 0 3px 8px; }.composer-status { color: var(--primary); }.composer { display: flex; align-items: flex-end; padding: 12px; gap: 12px; background: var(--surface); border: 1px solid #cdd9ea; border-radius: 18px; }.composer:focus-within { border-color: var(--primary); }.input { flex: 1; min-width: 0; width: 100%; font-size: 16px; line-height: 24px; min-height: 44px; max-height: 160px; padding: 10px 2px 10px 6px; color: var(--ink); }.input-placeholder { color: #77879c; }.send { flex-shrink: 0; width: 44px; height: 44px; border-radius: 13px; background: var(--primary); color: white; font-size: 26px; line-height: 42px; padding: 0; cursor: pointer; transition: background .16s; }.send[disabled] { background: #dce4f1; color: #8798b0; cursor: default; }.footnote { display: block; text-align: center; color: var(--muted); font-size: 10px; margin-top: 12px; }
 @keyframes breathe { 50% { opacity: .3; } }

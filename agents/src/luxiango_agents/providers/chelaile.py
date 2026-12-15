@@ -93,7 +93,7 @@ class ChelaileProvider:
             matches = exact
         if not matches:
             # 已给出城市但服务无覆盖属于能力边界，不应反复让用户重新填写城市。
-            return {"status": "no_coverage", "message": "车来了未覆盖该城市，未查询到结构化路线。", "city": city}
+            return {"status": "no_coverage", "message": "暂时未查到该城市的有效路线。", "city": city}
         if len(matches) != 1:
             return {"status": "needs_clarification", "field": "city",
                     "message": "请确认一个支持查询的城市；当前只支持同一城市内的公交和地铁规划。",

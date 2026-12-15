@@ -218,7 +218,7 @@ def main():
                           {"AGENT_API_TOKEN": token, "MODEL_API_KEY": "local-fixture-not-a-real-key",
                            "MODEL_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1", "MODEL_NAME": "fixture-model",
                            "CHELAILE_BASE_URL": f"http://127.0.0.1:{transit_port}", "CHELAILE_API_KEY": "",
-                           "LANGSMITH_TRACING": "false", "WEB_SEARCH_ENABLED": "true",
+                           "LANGSMITH_TRACING": "false", "WEB_SEARCH_ENABLED": "true", "TENCENT_MAP_ENABLED": "false",
                            "BOCHA_API_KEY": "local-search-fixture-only", "BOCHA_BASE_URL": f"http://127.0.0.1:{web.server_port}"})
             wait_ready(f"http://127.0.0.1:{agent_port}/health/ready", agent)
             backend = start("backend", [java_executable(), "-jar", "target/luxiango-backend-0.1.0.jar"], ROOT / "backend",

@@ -1,6 +1,7 @@
 import type { ChatEvent } from '../types/chat';
 import { parseHumanCard } from './human';
 import { parseSources } from './sources';
+import { parseRoute } from './route';
 
 /** Incremental strict UTF-8 decoder, also available in runtimes without TextDecoder. */
 export class Utf8Decoder {
@@ -98,6 +99,8 @@ export class SseParser {
       this.emit({ type: 'status', stage: value.stage, message: value.message });
     } else if (this.event === 'sources') {
       this.emit({ type: 'sources', sources: parseSources(value.sources) });
+    } else if (this.event === 'route') {
+      this.emit({ type: 'route', route: parseRoute(value) });
     } else if (this.event === 'done' && Object.keys(value).length === 0) {
       this.emit({ type: 'done' });
     } else if (this.event === 'error' && typeof value.code === 'string' && typeof value.message === 'string') {

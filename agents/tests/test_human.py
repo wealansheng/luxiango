@@ -53,7 +53,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
                     human_input={"action": "submit", "values": {f"field_{index}": "已确认"}}))]
                 if index < 5:
                     paused = output[0]
-            self.assertEqual("".join(output), "确认完成，路线已规划。")
+            self.assertEqual("".join(item for item in output if isinstance(item, str)), "确认完成，路线已规划。")
             self.assertEqual(len(graph.checkpointer.storage), 0)
         self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
 
@@ -70,7 +70,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
             paused = (await run(graph, "规划路线"))[0]
             self.assertIsInstance(paused, InputRequired)
             output = await run(graph, "选择黄浦区人民大道185号", paused.resume_token)
-        self.assertEqual("".join(output), "路线已规划。")
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "路线已规划。")
         self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
 
     async def test_missing_origin_pauses_without_queries_then_resumes_saved_destination(self):
@@ -84,7 +84,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused.fields, ["origin"])
             self.assertEqual(fixture.calls, [])
             result = await run(graph, "我从人民广场出发", paused.resume_token)
-            self.assertEqual("".join(result), "乘坐地铁2号线。")
+            self.assertEqual("".join(item for item in result if isinstance(item, str)), "乘坐地铁2号线。")
             self.assertEqual(len(graph.pending.entries), 0)
             self.assertEqual(len(graph.checkpointer.storage), 0)
         request = next(call for call in fixture.calls if call.url.path == "/v1/transit/plan")
@@ -105,7 +105,7 @@ class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ChatError) as old:
                 await run(graph, "重复回复", first.resume_token)
             self.assertEqual(old.exception.code, "HITL_EXPIRED")
-            self.assertEqual("".join(await run(graph, "到虹桥火车站", second.resume_token)), "路线已规划。")
+            self.assertEqual("".join(item for item in await run(graph, "到虹桥火车站", second.resume_token) if isinstance(item, str)), "路线已规划。")
 
     async def test_cancel_deletes_checkpoint_and_never_calls_provider(self):
         fixture = RoutingFixture()

@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 
 from luxiango_agents.config import Settings
 from luxiango_agents.errors import ChatError
+from luxiango_agents.events import BusinessEvent
 from luxiango_agents.graph import ChatGraph
 from luxiango_agents.graph.human import InputRequired
 from luxiango_agents.providers.chelaile import ChelaileProvider
@@ -142,7 +143,7 @@ class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
             output = [item async for item in graph.stream(ChatRequest(messages=[], message="规划路线"))]
-        self.assertEqual("".join(output), "路线完成。")
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "路线完成。")
         self.assertFalse(any(call.url.params.get("keyword") == "must-not-run" for call in fixture.calls))
 
     async def test_planning_tool_flows_directly_to_streamed_answer(self):
@@ -155,7 +156,11 @@ class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
         ])
         async with fixture.client() as client:
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
-            answer = "".join([text async for text in graph.stream(ChatRequest(messages=[], message="上海怎么从人民广场去虹桥火车站"))])
+            output = [value async for value in graph.stream(ChatRequest(messages=[], message="上海怎么从人民广场去虹桥火车站"))]
+            answer = "".join(value for value in output if isinstance(value, str))
+            route = next(value.data for value in output if isinstance(value, BusinessEvent) and value.name == "route")
+            self.assertEqual(route["origin"]["name"], "人民广场")
+            self.assertEqual(route["destination"]["latitude"], 31.193918)
         self.assertIn("地铁2号线", answer)
         self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
 

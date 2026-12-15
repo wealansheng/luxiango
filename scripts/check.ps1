@@ -9,6 +9,7 @@ function Invoke-Check([string]$Folder, [scriptblock]$Command) {
     } finally { Pop-Location }
 }
 
+Invoke-Check '.' { & .\scripts\tests\dev.test.ps1 }
 Invoke-Check 'agents' { & .\.venv\Scripts\python.exe -m unittest discover -s tests -v }
 Invoke-Check 'backend' { & mvn -B -q package }
 Invoke-Check 'chelaile-api-server' { & node --test tests\runtime.test.mjs }

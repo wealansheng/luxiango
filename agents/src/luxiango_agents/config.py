@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     model_api_key: SecretStr = SecretStr("")
     chelaile_base_url: str = "http://127.0.0.1:8787"
     chelaile_api_key: SecretStr = SecretStr("")
+    # 腾讯地图仅供服务端兜底；未启用时不要求配置，也不发起地图请求。
+    tencent_map_enabled: bool = False
+    tencent_map_key: SecretStr = SecretStr("")
+    tencent_map_timeout_seconds: float = Field(8, gt=0, le=30)
+    tencent_map_budget_seconds: float = Field(20, gt=0, le=60)
     # 请求与上下文预算分开控制：HTTP 体积按字节，消息内容按字符计数。
     max_body_bytes: int = Field(65536, ge=1024)
     max_history_messages: int = Field(40, ge=0, le=200)
@@ -41,4 +46,5 @@ class Settings(BaseSettings):
     def ready(self) -> bool:
         # 搜索关闭时不强制配置博查；就绪检查只验证配置，不消耗模型或搜索额度。
         return bool(self.agent_api_token.get_secret_value() and self.model_api_key.get_secret_value()
-                    and (not self.web_search_enabled or self.bocha_api_key.get_secret_value()))
+                    and (not self.web_search_enabled or self.bocha_api_key.get_secret_value())
+                    and (not self.tencent_map_enabled or self.tencent_map_key.get_secret_value()))

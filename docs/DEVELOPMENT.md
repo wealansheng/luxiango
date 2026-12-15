@@ -40,7 +40,13 @@ Agent 的 `UsageMiddleware` 只统计 `POST /internal/v1/chat/stream`，覆盖�
 
 可选联网搜索使用博查 Web Search。默认关闭；启用时在 Agent 环境设置 `WEB_SEARCH_ENABLED=true` 和 `BOCHA_API_KEY`，重启后通过 `/health/ready` 查看 `web_search` 配置状态，探测不消耗额度。默认单次八秒、累计二十秒、每轮两次、每次最多五条；模型和搜索密钥仅保存在 Agent。架构、SSE 新事件、来源展示及失败处理见 [联网搜索方案](WEB_SEARCH.md)。部署模板也包含这些默认值。
 
+可选地图兜底设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY`，默认单次八秒、地图分支总计二十秒。密钥只在 Agent 服务端，健康检查显示 `tencent_map` 是否配置且不发起查询。微信使用原生目的地查看与复制路线链接，H5 打开地图 HTTPS 路线页面，不使用服务端 Key 初始化前端 SDK。地图结构化请求不计入 `search_count`；完整配置和新 `route` 事件见 [腾讯地图接入](TENCENT_MAP.md)。
+
 Windows 启动入口见 [README](../README.md)。`scripts/dev.ps1` 只对当前进程加载所选服务目录的 `.env`。后端通过 Spring Boot 配置导入读取当前工作目录的 `.env` 和仓库根目录启动时的 `backend/.env`，后者优先；后端文件使用不带引号的 `KEY=value`（Java properties 格式），进程环境变量可覆盖文件配置。直接执行 Node 命令不会自动读取 `.env`；Agent 的 Settings 从其工作目录读取 `.env`，也支持进程环境变量覆盖。修改配置后重启对应进程。
+
+`scripts/dev.ps1 backend` 使用独立开发包 `backend/target/dev/luxiango-backend-0.1.0.jar`，在包缺失、无效或 `src/main`、`pom.xml` 更新时先执行 `mvn -Dbackend.build.directory=target/dev -DskipTests package`，构建失败不会启动旧包。独立目录避免覆盖仍被普通 JAR 启动进程占用的文件；常规 `mvn package` 和部署仍使用默认 `target`。新增 SSE 事件必须配套更新后端和前端；仅运行 `mvn test` 不会更新可执行 JAR。格式校验失败时后端控制台记录 `agent_stream_invalid`、事件名、请求 ID 和异常类型，不记录聊天内容或原始帧。
+
+启动脚本保持纯 ASCII，兼容 Windows PowerShell 5.1 的本地编码解析；避免无 BOM 的中文注释导致下一行赋值被吞掉。`scripts/tests/dev.test.ps1` 检查 UTF-8/CP936 解析及完整启动流程，模拟 Java/Maven 验证正常包、过期包和不完整包，不启动服务；该检查已纳入 `scripts/check.ps1`。
 
 Linux 可分别在各服务目录运行以下命令，启动前加载对应环境配置：
 

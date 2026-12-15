@@ -90,7 +90,7 @@ class CardTests(unittest.IsolatedAsyncioTestCase):
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             result = await run(graph, "规划路线")
         self.assertFalse(any(isinstance(item, InputRequired) for item in result))
-        self.assertEqual("".join(result), "完成路线。")
+        self.assertEqual("".join(item for item in result if isinstance(item, str)), "完成路线。")
 
     async def test_bad_tool_arguments_return_to_agent_instead_of_creating_fixed_card(self):
         fixture = RoutingFixture()

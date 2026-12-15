@@ -46,7 +46,8 @@ def fallback_request(call: dict, args: dict, result: dict) -> dict:
     return {"topic": "other", "query": " ".join(part for part in parts if part)[:240] + " 公共交通",
             "city": city, "origin": args.get("origin", ""),
             "destination": args.get("destination", ""), "travel_date": "",
-            "reason": result.get("status", "unavailable"), "message": result.get("message", "车来了未查到相关信息。")}
+            "reason": result.get("primary_reason") or result.get("primary_status") or result.get("status", "unavailable"),
+            "message": result.get("message", "暂时未查到相关信息。")}
 
 
 def evidence_selection(items: list[dict], request: dict, domains: list[str], limit: int) -> list[dict]:

@@ -18,6 +18,7 @@ from .graph.human import InputRequired
 from .models import create_model
 from .providers.chelaile import ChelaileProvider
 from .providers.web import BochaSearchProvider
+from .providers.tencent import TencentMapProvider
 from .schemas import ChatRequest
 from .tools import create_tools
 from .usage import UsageMiddleware
@@ -75,6 +76,11 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
             client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.chelaile_base_url, headers=headers,
                                      timeout=settings.provider_timeout_seconds))
             web_provider = None
+            map_provider = None
+            if settings.tencent_map_enabled and settings.tencent_map_key.get_secret_value():
+                map_client = await stack.enter_async_context(httpx.AsyncClient(base_url="https://apis.map.qq.com",
+                    timeout=settings.tencent_map_timeout_seconds))
+                map_provider = TencentMapProvider(map_client, settings.tencent_map_key.get_secret_value())
             if settings.web_search_enabled and settings.bocha_api_key.get_secret_value():
                 web_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.bocha_base_url,
                     headers={"Authorization": "Bearer " + settings.bocha_api_key.get_secret_value()},
@@ -83,7 +89,8 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
             app.state.graph = graph
             if graph is None and settings.ready:
                 model = create_model(settings)
-                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client)), settings, web_provider)
+                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client), map_provider,
+                    settings.tencent_map_budget_seconds), settings, web_provider)
             yield
 
     app = FastAPI(title="Luxiango Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -97,12 +104,16 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
     async def ready():
         # 只暴露开关和密钥是否存在，不输出密钥，也不通过付费请求探测上游。
         search = {"enabled": settings.web_search_enabled, "configured": bool(settings.bocha_api_key.get_secret_value())}
+        maps = {"enabled": settings.tencent_map_enabled, "configured": bool(settings.tencent_map_key.get_secret_value())}
+        if maps["enabled"] and not maps["configured"]:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps,
+                "code": "NOT_READY", "message": "地图查询尚未配置，请完善服务端配置。"})
         if settings.web_search_enabled and not search["configured"]:
             return JSONResponse(status_code=503, content={"status": "not_ready", "web_search": search,
                 "code": "NOT_READY", "message": "联网搜索已启用，请配置博查服务端密钥。"})
         if not settings.agent_api_token.get_secret_value() or not getattr(app.state, "graph", None):
             return failure(503, "NOT_READY", "请配置内部凭据及模型服务。")
-        return {"status": "ok", "web_search": search}
+        return {"status": "ok", "web_search": search, "tencent_map": maps}
 
     @app.post("/internal/v1/chat/stream")
     async def chat(request: Request):

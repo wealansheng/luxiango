@@ -29,8 +29,33 @@ try {
     switch ($Service) {
         miniapp { & npm run dev:h5 }
         backend {
-            if (!(Test-Path -LiteralPath 'target\luxiango-backend-0.1.0.jar')) { throw 'Run mvn package in backend first.' }
-            & java -jar target\luxiango-backend-0.1.0.jar
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            # Isolate development builds from JARs still held by an earlier process.
+            $backendJar = 'target\dev\luxiango-backend-0.1.0.jar'
+            $rebuildBackend = !(Test-Path -LiteralPath $backendJar)
+            if (!$rebuildBackend) {
+                $jarTime = (Get-Item -LiteralPath $backendJar).LastWriteTimeUtc
+                # Rebuild when source or resource files are newer than the executable JAR.
+                $backendInputs = @((Get-Item -LiteralPath 'pom.xml')) + @(Get-ChildItem -LiteralPath 'src\main' -File -Recurse)
+                $rebuildBackend = @($backendInputs | Where-Object { $_.LastWriteTimeUtc -gt $jarTime }).Count -gt 0
+                if (!$rebuildBackend) {
+                    # An interrupted build can leave a newer plain JAR that is not executable.
+                    $archive = $null
+                    try {
+                        $archive = [System.IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $backendJar).FullName)
+                        $rebuildBackend = $null -eq $archive.GetEntry('BOOT-INF/classes/com/luxiango/LuxiangoApplication.class')
+                    } catch { $rebuildBackend = $true }
+                    finally { if ($null -ne $archive) { $archive.Dispose() } }
+                }
+            }
+            if ($rebuildBackend) {
+                Write-Host 'Backend sources changed; building the current JAR before startup...'
+                # Build without starting integration-test servers; keep service logs in this terminal.
+                & mvn '-Dbackend.build.directory=target/dev' -DskipTests package
+                if ($LASTEXITCODE -ne 0) { throw 'Backend build failed. The previous JAR will not be started.' }
+            }
+            & java -jar $backendJar
         }
         agents {
             $pythonPath = Join-Path $serviceRoot '.venv\Scripts\python.exe'

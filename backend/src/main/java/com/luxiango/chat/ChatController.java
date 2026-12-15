@@ -7,6 +7,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 /** 对外聊天网关：校验请求、限制并发，按白名单转发 Agent 的 SSE 业务事件。 */
 @RestController
 public class ChatController {
+    private static final Logger logger = LoggerFactory.getLogger(ChatController.class);
     private final AgentClient agent;
     private final ObjectMapper json;
     private final ChatProperties properties;
@@ -134,7 +137,7 @@ public class ChatController {
                     boolean valid = data != null && data.isObject() && switch (frame.event()) {
                         case "answer_delta" -> data.has("content") && data.get("content").isString();
                         case "input_required" -> validInputRequired(data);
-                        case "status", "sources" -> true; // 具体载荷在下方进行限额校验并重建。
+                        case "status", "sources", "route" -> true; // 具体载荷在下方进行限额校验并重建。
                         case "done" -> data.isEmpty();
                         case "error" -> data.has("code") && data.get("code").isString()
                                 && data.has("message") && data.get("message").isString();
@@ -145,6 +148,7 @@ public class ChatController {
                     if (frame.event().equals("answer_delta")) emit(response, "answer_delta", Map.of("content", data.get("content").asString()));
                     else if (frame.event().equals("status")) emit(response, "status", SearchEventContracts.status(data));
                     else if (frame.event().equals("sources")) emit(response, "sources", SearchEventContracts.sources(data));
+                    else if (frame.event().equals("route")) emit(response, "route", RouteEventContracts.route(data));
                     else if (frame.event().equals("input_required")) {
                         var output = new java.util.LinkedHashMap<String, Object>();
                         output.put("question", data.get("question").asString()); output.put("fields", data.get("fields"));
@@ -155,6 +159,10 @@ public class ChatController {
                     else if (frame.event().equals("done")) { emit(response, "done", Map.of()); return; }
                     else { emit(response, "error", Map.of("code", data.get("code").asString(), "message", data.get("message").asString())); return; }
                 } catch (RuntimeException invalid) {
+                    // 只记录事件名、请求标识和异常类型，便于终端定位，不能输出帧内容或异常中的原始数据。
+                    String eventName = frame.event().matches("[a-z_]{1,30}") ? frame.event() : "unknown";
+                    logger.warn("agent_stream_invalid event={} request_id={} cause={}",
+                            eventName, response.getHeader("X-Request-ID"), invalid.getClass().getSimpleName());
                     emit(response, "error", Map.of("code", "INVALID_STREAM", "message", "回复数据格式异常，请重试。")); return;
                 }
             }

@@ -2,13 +2,17 @@
 
 按 [首版架构](docs/LUXIANGO_ARCHITECTURE.md) 建立的公共交通聊天项目：uni-app 小程序发送消息，Spring Boot 转发 SSE，Python 使用 LangChain / LangGraph 按需调用车来了服务并生成回复。多轮历史只保留在当前页面，不使用数据库。
 
-当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。实时到站、地图、账号和历史持久化尚未接入聊天流程。
+当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。支持可选腾讯地图规划兜底和路线卡片，实时到站、账号和历史持久化尚未接入聊天流程。
 
 支持可选的博查联网兜底：交通能力不支持、城市无覆盖、空结果或服务故障时搜索网页参考；攻略、景点和周边信息直接搜索，并在回复下方展示来源。配置和边界见 [联网搜索方案](docs/WEB_SEARCH.md)。网页搜索不提供实时到站或精确路线保证。
+
+启用地图后，路线所需站点或地点缺失、无覆盖、无路线或交通异常时先尝试腾讯地图结构化公交规划，再联网补充；同名地点仍先确认。H5 可打开完整地图路线，微信小程序可查看目的地和复制路线链接。配置与两端边界见 [腾讯地图接入](docs/TENCENT_MAP.md)。
 
 可以直接问“上海从人民广场到虹桥火车站，少走路”，继续追问“改成少换乘”。Agent 会结合当前页面历史使用已确认的城市和起终点重新规划；缺少信息或地点重名时暂停，在输入框上方展示分步确认卡片。卡片每次只显示一项输入、单选或多选，支持“上一步 / 下一步”、动态步骤进度（如 `1/3`）及取消；返回时保留填写内容，最后一步提交后继续规划，也可直接聊天补充。路线回复包括线路、上下车站，以及按用户选择展示的耗时、步行距离和换乘信息。
 
 人机交互由 Agent 自主决定，通过 `request_human_input` 结构化输出本次需要的问题和卡片。城市、起终点、预算、天数、兴趣等均可按需生成，不固定追加路线偏好或日期表单；已有信息足够时直接查询或回答。提交后结构化值交回 Agent 继续判断，也可直接聊天补充或取消。暂停状态保存在 Agent 内存中，默认 15 分钟过期，重启后失效。协议和例子见 [自主人机交互](docs/HUMAN_IN_LOOP.md)。
+
+助手回复按 Markdown 渲染，支持标题、粗体/斜体/删除线、行内代码、代码块、有序/无序及嵌套列表、任务列表、引用、表格、分隔线和链接；H5 与微信小程序共用原生组件实现，不使用 `v-html`。`answer_delta` 到达时即时重新解析并渐进显示，未闭合的代码块与强调标记在流式过程中也不会阻塞渲染。链接限定 HTTP(S) 地址，H5 新窗口打开，微信小程序复制链接；代码块可一键复制。
 
 ## 本地启动
 
@@ -36,6 +40,8 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 
 联网搜索默认关闭。需要使用时，在 `agents/.env` 设置 `WEB_SEARCH_ENABLED=true` 并填写 `BOCHA_API_KEY`，然后重启 Agent；只开启开关但未填写密钥会使就绪检查失败。搜索密钥不配置在小程序或后端。
 
+地图默认关闭。在 `agents/.env` 设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY` 后重启 Agent；配合上述联网开关与密钥使用。地图 Key 需具备地点搜索与公交 WebService 权限，只放服务端。H5 采用地图 HTTPS 链接，微信使用原生查看位置，无需下发该 Key。
+
 分别在四个终端运行：
 
 ```powershell
@@ -53,7 +59,7 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 | Agent | `http://127.0.0.1:8000` | `/health/live`、`/health/ready` |
 | 车来了 | `http://127.0.0.1:8787` | `/v1/health`，启用 API Key 后需相应请求头 |
 
-小程序编译使用 `npm --prefix app/miniapp run build:mp-weixin`，然后在微信开发者工具导入 `app/miniapp/dist/build/mp-weixin`。在源码 `manifest.json` 中填写自己的微信 AppID；分块请求要求基础库至少 2.20.2。真机使用可访问的 HTTPS 后端地址，设置 `VITE_API_BASE_URL` 并配置微信 request 合法域名，重新编译后验证。
+小程序编译使用 `npm --prefix app/miniapp run build:mp-weixin`，然后在微信开发者工具导入 `app/miniapp/dist/build/mp-weixin`。微信 AppID 填在 `src/manifest.json` 的 `mp-weixin.appid`，顶层 `appid` 属于 DCloud；微信节点留空会编译成 `touristappid`。修改后重新编译，并在开发者工具重新导入上述构建目录，确认项目详情显示真实 AppID；登录微信需具备该小程序的开发权限。分块请求要求基础库至少 2.20.2。真机使用可访问的 HTTPS 后端地址，设置 `VITE_API_BASE_URL` 并配置微信 request 合法域名，重新编译后验证。
 
 ## 验证
 
@@ -71,6 +77,6 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 
 ## 接口与部署
 
-对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件包括 `answer_delta`、`status`、`sources`、`input_required`、`done` 和 `error`。页面自动保存人机确认事件返回的凭据，在下一次发送时使用 `resume_token` 恢复。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
+对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件包括 `answer_delta`、`status`、`sources`、`route`、`input_required`、`done` 和 `error`。页面自动保存人机确认事件返回的凭据，在下一次发送时使用 `resume_token` 恢复。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
 
 交通服务是从同级仓库导入的 v2.0.0 运行包，来源、产物校验及真实接口见 [接入记录](docs/CHELAILE_INTEGRATION.md)。部署配置和已知限制见 [运行与部署](docs/DEVELOPMENT.md)。

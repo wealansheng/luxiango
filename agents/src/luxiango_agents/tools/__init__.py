@@ -4,6 +4,7 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..providers.chelaile import ChelaileProvider
+from ..providers.transit import TransitPlanner
 from ..human_schema import HumanInputRequest
 
 
@@ -42,7 +43,8 @@ class TravelSearchInput(BaseModel):
     travel_date: str = Field(default="", max_length=40, description="已确认出行日期，尽量用 YYYY-MM-DD；未知留空，不猜测")
 
 
-def create_tools(provider: ChelaileProvider):
+def create_tools(provider: ChelaileProvider, map_provider=None, map_budget_seconds=20):
+    planner = TransitPlanner(provider, map_provider, map_budget_seconds)
     # 人机交互与搜索都是结构化工具意图，是否调用由 Agent 判断，副作用由图管理。
     @tool(args_schema=CityInput)
     async def list_cities(name: str = "") -> dict:
@@ -63,7 +65,7 @@ def create_tools(provider: ChelaileProvider):
         不需要先调用城市/搜索工具。同名地点返回真实候选，由你决定如何请求用户确认，禁止擅自选择。
         返回最多三条方案，含耗时秒数、步行米数、换乘次数、线路和上下车站。不支持未来时刻或实时到站保证。
         """
-        return await provider.plan_route(city, origin, destination, preference, origin_address, destination_address)
+        return await planner.plan_route(city, origin, destination, preference, origin_address, destination_address)
 
     @tool(args_schema=TravelSearchInput)
     async def search_travel(topic: str, query: str, city: str = "", origin: str = "", destination: str = "", travel_date: str = "") -> dict:

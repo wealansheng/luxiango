@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from ..config import Settings
 from ..errors import ChatError
 from ..events import BusinessEvent
+from ..route_event import public_route
 from ..prompts import ANSWER_PROMPT, SYSTEM_PROMPT
 from ..schemas import ChatRequest
 from ..tools import TravelSearchInput
@@ -151,8 +152,14 @@ class ChatGraph:
                         raise
                 if not isinstance(value, dict):
                     value = {"status": "ok", "content": value}
-                if value.get("status") in {"no_coverage", "empty", "no_routes", "unavailable"} or value.get("reason") == "place_not_found":
+                if (value.get("status") in {"no_coverage", "empty", "no_routes", "unavailable"}
+                        or value.get("reason") == "place_not_found" or value.get("supplemental_search")):
                     web_requests.append(fallback_request(call, args, value))
+                if call["name"] == "plan_transit_route":
+                    route = public_route(value)
+                    if route is not None:
+                        from langgraph.config import get_stream_writer
+                        get_stream_writer()(BusinessEvent("route", route))
                 if call["name"] != "search_travel" and (value.get("status") in {"ok", "same_place"}
                         or any(value.get(key) for key in ("cities", "lines", "stations", "pois", "plans"))):
                     has_facts = True

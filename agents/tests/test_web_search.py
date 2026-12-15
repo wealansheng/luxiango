@@ -154,7 +154,7 @@ class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
                               create_tools(ChelaileProvider(client)), self.settings(), web)
             output = await collect(graph)
         self.assertEqual(web.calls, [])
-        self.assertEqual("".join(output), "路线已查到")
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "路线已查到")
 
     async def test_no_coverage_empty_and_failure_fallback_preserve_reason(self):
         for scenario in ("no_coverage", "no_routes", "unavailable", "place_not_found"):

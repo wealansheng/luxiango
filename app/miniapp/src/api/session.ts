@@ -1,4 +1,4 @@
-import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, Source, StreamHandle } from '../types/chat';
+import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, Source, StreamHandle } from '../types/chat';
 import { cardFor, humanSummary, submittedValues, validateValues } from './human';
 
 export interface Turn {
@@ -12,6 +12,7 @@ export interface Turn {
   humanSubmission?: HumanSubmission;
   stage: string;
   sources: Source[];
+  route?: RouteData;
 }
 
 /** Page-local history and opaque resume capabilities; failed turns stay out of prompts. */
@@ -98,6 +99,7 @@ export class ChatSession {
     turn.status = 'streaming';
     turn.stage = '';
     turn.sources = [];
+    turn.route = undefined;
     this.busy = true;
     this.activeId = id;
     const previousInput = this.humanInput;
@@ -126,6 +128,7 @@ export class ChatSession {
           if (event.type === 'answer_delta') turn.assistant += event.content;
           else if (event.type === 'status') turn.stage = event.message;
           else if (event.type === 'sources') turn.sources = event.sources;
+          else if (event.type === 'route') turn.route = event.route;
           else if (event.type === 'input_required') {
             this.pendingResumeToken = event.resume_token;
             this.waitingFields = [...event.fields];
