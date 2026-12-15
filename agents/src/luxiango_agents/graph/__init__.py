@@ -18,6 +18,7 @@ from ..events import BusinessEvent
 from ..prompts import ANSWER_PROMPT, SYSTEM_PROMPT
 from ..schemas import ChatRequest
 from ..tools import TravelSearchInput
+from ..usage import record_search, token_usage_callback
 from ..human_schema import HumanInputRequest
 from ..providers.web import WebSearchProvider
 from .search import capability_hint, evidence_selection, fallback_request, resolve_date
@@ -191,6 +192,8 @@ class ChatGraph:
                         calls += 1
                         selected_domains = domains if attempt == 0 and request["topic"] not in {"guide", "attraction", "nearby"} else []
                         async with asyncio.timeout(min(settings.web_search_timeout_seconds, remaining)):
+                            # 只在实际发起搜索时计数，不把交通查询、禁用搜索或预算拒绝算作联网次数。
+                            record_search()
                             found = await web_provider.search(query if attempt == 0 else query + " 官方 出行信息",
                                 freshness=freshness, domains=selected_domains, count=settings.web_search_max_results)
                         eligible = evidence_selection(found, request, domains, settings.web_search_max_results)
@@ -292,6 +295,7 @@ class ChatGraph:
             }
             async for mode, payload in self.graph.astream(
                 input_value, config={"configurable": {"thread_id": thread_id},
+                                     "callbacks": [token_usage_callback],
                                      "recursion_limit": self.settings.max_planning_steps * 3 + 8},
                 stream_mode=["messages", "updates", "custom"],
             ):

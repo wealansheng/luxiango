@@ -12,6 +12,6 @@ def create_model(settings: Settings) -> ChatOpenAI:
     extra = {"thinking": {"type": "disabled"}} if urlsplit(settings.model_base_url).hostname == "api.deepseek.com" else None
     # 不自动重试模型调用，防止网络或限流异常造成重复消耗；输出预算由配置统一控制。
     return ChatOpenAI(model=settings.model_name, base_url=settings.model_base_url,
-                      api_key=settings.model_api_key.get_secret_value(), streaming=True,
+                      api_key=settings.model_api_key.get_secret_value(), streaming=True, stream_usage=True,
                       max_tokens=settings.max_output_tokens, timeout=settings.provider_timeout_seconds,
                       max_retries=0, extra_body=extra)

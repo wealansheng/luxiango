@@ -20,6 +20,7 @@ from .providers.chelaile import ChelaileProvider
 from .providers.web import BochaSearchProvider
 from .schemas import ChatRequest
 from .tools import create_tools
+from .usage import UsageMiddleware
 
 logger = logging.getLogger("luxiango.agents")
 
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
             yield
 
     app = FastAPI(title="Luxiango Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.add_middleware(UsageMiddleware)
 
     @app.get("/health/live")
     async def live():
