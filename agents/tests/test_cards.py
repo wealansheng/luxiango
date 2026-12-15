@@ -97,7 +97,7 @@ class CardTests(unittest.IsolatedAsyncioTestCase):
         model = RecordingModel(responses=[route_call("bad", city="上海"),
             route_call("fixed", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="已按历史补齐。")])
         async with fixture.client() as client:
-            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
             result = await run(graph, "根据之前信息继续")
         self.assertFalse(any(isinstance(item, InputRequired) for item in result))
         self.assertIn("invalid_arguments", str(model.prompts[1]))
@@ -108,7 +108,7 @@ class CardTests(unittest.IsolatedAsyncioTestCase):
         call = ask_call("ask", [text_field("meeting_place", "集合地点")])
         call.tool_calls.extend(route_call("not-yet", city="上海", origin="人民广场", destination="虹桥火车站").tool_calls)
         async with fixture.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[call]), create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            graph = ChatGraph(PlanningModel(responses=[call]), create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
             result = await run(graph, "先确认集合地点")
         self.assertEqual(result[0].fields, ["meeting_place"])
         self.assertEqual(fixture.calls, [])
@@ -118,9 +118,20 @@ class CardTests(unittest.IsolatedAsyncioTestCase):
         model = PlanningModel(responses=[ask_call("bad", [text_field("constructor")]),
             ask_call("repaired", [text_field("trip_days", "出行天数")])])
         async with fixture.client() as client:
-            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
             output = await run(graph, "确认信息")
         self.assertEqual(output[0].fields, ["trip_days"])
+        self.assertEqual(fixture.calls, [])
+
+    async def test_repeated_bad_cards_hit_planning_guard_without_running_business_tools(self):
+        fixture = RoutingFixture()
+        model = PlanningModel(responses=[ask_call("invalid_1", [text_field("constructor")]), ask_call("invalid_2", [text_field("constructor")])])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1, max_planning_steps=2))
+            with self.assertRaises(ChatError) as limit:
+                await run(graph, "确认信息")
+            self.assertEqual(limit.exception.code, "PLANNING_LIMIT")
+            self.assertEqual(len(graph.checkpointer.storage), 0)
         self.assertEqual(fixture.calls, [])
 
     def test_conditions_defaults_and_controls_checked_without_business_field_whitelist(self):

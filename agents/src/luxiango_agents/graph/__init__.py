@@ -30,6 +30,7 @@ logger = logging.getLogger("luxiango.search")
 class State(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     tool_calls: int
+    planning_steps: int
     next_step: str
     pending_input: dict | None
     unanswered_calls: list[dict]
@@ -48,19 +49,20 @@ class ChatGraph:
         tool_map = {tool.name: tool for tool in tools}
 
         async def plan(state: State):
+            steps = state.get("planning_steps", 0)
+            if steps >= settings.max_planning_steps:
+                raise ChatError("PLANNING_LIMIT", "Agent 连续规划未能完成，请重新发送需求。")
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
             hint = capability_hint(latest) if isinstance(latest, str) else None
             if hint:
                 messages = [*messages, SystemMessage(content=f"能力提示：{hint} 类信息优先联网参考。是否还需要用户补充或确认，由你根据全部上下文决定；需要时调用 request_human_input。")]
             result = await planner.ainvoke(messages)
-            return {"messages": [result], "next_step": "gate" if result.tool_calls else "answer"}
+            return {"messages": [result], "planning_steps": steps + 1,
+                    "next_step": "gate" if result.tool_calls else "answer"}
 
         async def gate(state: State):
             calls = state["messages"][-1].tool_calls
-            count = state["tool_calls"] + len(calls)
-            if count > settings.max_tool_calls:
-                raise ChatError("TOOL_LIMIT", "本轮信息交互或查询次数已达上限，请缩小范围后重试。")
             asks = [call for call in calls if call["name"] == "request_human_input"]
             if asks:
                 try:
@@ -72,11 +74,11 @@ class ChatGraph:
                     # 格式错误交给 Agent 在预算内修正，绝不退回预置业务表单。
                     results = [ToolMessage(tool_call_id=call["id"], content=json.dumps({
                         "status": "invalid_arguments", "message": "人机交互结构无效：只发起一个 request_human_input，使用支持的控件、唯一字段和有效选项，条件项只能依赖前面的单选。其他调用未执行。"}, ensure_ascii=False)) for call in calls]
-                    return {"messages": results, "tool_calls": count, "next_step": "plan"}
+                    return {"messages": results, "next_step": "plan"}
                 # 同批的业务调用全部延后，不能在用户确认之前产生外部副作用。
-                return {"tool_calls": count, "pending_input": pending, "unanswered_calls": calls,
+                return {"pending_input": pending, "unanswered_calls": calls,
                         "web_requests": [], "next_step": "human_input"}
-            return {"tool_calls": count, "next_step": "tools"}
+            return {"next_step": "tools"}
 
         async def human_input(state: State):
             pending = state["pending_input"]
@@ -100,7 +102,9 @@ class ChatGraph:
                 for call in state["unanswered_calls"]]
             messages.extend([AIMessage(content=pending["question"]), HumanMessage(content=summary)])
             # 用户回复后重新由 Agent 决定下一步，可以继续追问、调用任意业务工具或直接回答。
-            return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "plan"}
+            # 用户提供新信息即开始新一轮执行；不能把此前的确认、查询和修正次数持续累计。
+            return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "plan",
+                    "tool_calls": 0, "planning_steps": 0, "search_calls": 0, "search_seconds": 0}
 
         async def execute_tools(state: State):
             calls = state["messages"][-1].tool_calls
@@ -109,6 +113,7 @@ class ChatGraph:
             needs_planning = False
             web_requests = list(state["web_requests"])
             has_facts = state["has_traffic_facts"]
+            count = state["tool_calls"]
             for call in calls:
                 if route_finished and (needs_planning or call["name"] != "search_travel"):
                     results.append(ToolMessage(content='{"status":"skipped","message":"先处理已有规划结果，再决定是否需要其他查询。"}', tool_call_id=call["id"]))
@@ -118,6 +123,12 @@ class ChatGraph:
                     raise ChatError("INVALID_TOOL_CALL", "无法执行该查询，请换一种描述。")
                 args = call["args"]
                 try:
+                    # 先校验再扣额度：未执行、被跳过或缺参数的调用不消耗业务查询次数。
+                    if hasattr(selected.args_schema, "model_validate"):
+                        args = selected.args_schema.model_validate(args).model_dump()
+                    if count >= settings.max_tool_calls:
+                        raise ChatError("TOOL_LIMIT", "本轮业务查询次数已达上限，请缩小查询范围后重试。")
+                    count += 1
                     if call["name"] == "search_travel":
                         args = TravelSearchInput.model_validate(args).model_dump()
                         args["travel_date"] = resolve_date(args["travel_date"])
@@ -148,7 +159,7 @@ class ChatGraph:
                 route_finished = route_finished or call["name"] == "plan_transit_route"
                 if value.get("status") == "invalid_arguments" or value.get("status") == "needs_clarification" and value.get("reason") != "place_not_found":
                     needs_planning = True
-            return {"messages": results, "web_requests": web_requests, "has_traffic_facts": has_facts,
+            return {"messages": results, "tool_calls": count, "web_requests": web_requests, "has_traffic_facts": has_facts,
                     "next_step": "plan" if needs_planning else "web_search" if web_requests else "answer" if route_finished else "plan"}
 
         async def web_search(state: State):
@@ -213,9 +224,8 @@ class ChatGraph:
         async def answer(state: State):
             # 无依据时直接输出明确说明，不额外调用模型填补不存在的查询结果。
             if state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]:
-                from langgraph.config import get_stream_writer
                 text = state["search_failure"]
-                get_stream_writer()(BusinessEvent("answer_delta", {"content": text}))
+                # 返回的 AIMessage 会进入 messages 流，不能再经 custom 通道发送同一文本。
                 return {"messages": [AIMessage(content=text)]}
             evidence = []
             if state["evidence"] or state["search_failure"]:
@@ -276,13 +286,13 @@ class ChatGraph:
                 return
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
             input_value = Command(resume={"values": values} if values is not None else request.message) if request.resume_token else {
-                "messages": messages, "tool_calls": 0, "next_step": "plan",
+                "messages": messages, "tool_calls": 0, "planning_steps": 0, "next_step": "plan",
                 "pending_input": None, "unanswered_calls": [], "web_requests": [], "evidence": [], "search_calls": 0, "search_seconds": 0,
                 "has_traffic_facts": False, "search_failure": "",
             }
             async for mode, payload in self.graph.astream(
                 input_value, config={"configurable": {"thread_id": thread_id},
-                                     "recursion_limit": self.settings.max_tool_calls * 4 + 12},
+                                     "recursion_limit": self.settings.max_planning_steps * 3 + 8},
                 stream_mode=["messages", "updates", "custom"],
             ):
                 if mode == "custom" and isinstance(payload, BusinessEvent):

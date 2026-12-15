@@ -18,6 +18,7 @@ from luxiango_agents.schemas import ChatRequest
 
 
 def settings(**overrides):
+    overrides.setdefault("web_search_enabled", False)
     return Settings(_env_file=None, agent_api_token="test-secret", model_api_key="", **overrides)
 
 

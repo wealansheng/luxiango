@@ -32,7 +32,7 @@ onUnload(() => session.dispose());
   <view class="chat-page">
     <view class="topbar">
       <view class="brand">
-        <view class="brand-mark" aria-hidden="true"><view class="route-line" /><view class="route-dot" /></view>
+        <image class="brand-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" />
         <view><text class="brand-name">路享 Go</text><text class="brand-caption">公共交通助手</text></view>
       </view>
       <!-- #ifndef MP-WEIXIN -->
@@ -59,7 +59,7 @@ onUnload(() => session.dispose());
         <view v-for="(turn, index) in session.turns" :key="turn.id" class="turn">
           <view class="user-message"><text selectable>{{ turn.user }}</text></view>
           <view class="assistant-message">
-            <view class="assistant-label"><view class="assistant-mark" /> 路享 Go</view>
+            <view class="assistant-label"><image class="assistant-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" /> 路享 Go</view>
             <text v-if="turn.assistant" class="answer" selectable>{{ turn.assistant }}</text>
             <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
             <SourceReferences v-if="turn.sources.length" :sources="turn.sources" />
@@ -97,9 +97,7 @@ onUnload(() => session.dispose());
 .chat-page { height: 100vh; height: 100dvh; max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; padding-top: var(--status-bar-height, 0px); }
 .topbar { flex-shrink: 0; min-height: 88px; display: flex; align-items: center; justify-content: space-between; padding: 20px 32px; border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: 12px; }
-.brand-mark { width: 40px; height: 40px; border-radius: 12px; background: var(--primary); position: relative; overflow: hidden; }
-.route-line { position: absolute; width: 18px; height: 30px; border-left: 3px solid white; border-top: 3px solid white; border-radius: 9px 0 0 0; top: 14px; left: 17px; transform: rotate(22deg); }
-.route-dot { position: absolute; width: 7px; height: 7px; border: 2px solid white; background: var(--primary); border-radius: 50%; top: 10px; left: 24px; }
+.brand-mark { display: block; flex-shrink: 0; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; }
 .brand-name { display: block; font-size: 19px; font-weight: 700; letter-spacing: .5px; }
 .brand-caption { display: block; font-size: 11px; letter-spacing: 2px; color: var(--muted); margin-top: 3px; }
 .new-chat { background: transparent; border: 1px solid var(--border); border-radius: 22px; font-size: 13px; line-height: 42px; padding: 0 16px; color: var(--muted); cursor: pointer; }
@@ -120,7 +118,7 @@ onUnload(() => session.dispose());
 .suggestion-index { color: #77879c; font-size: 10px; margin-right: 15px; font-variant-numeric: tabular-nums; }.suggestion-text { flex: 1; font-size: 14px; color: var(--ink); }.suggestion-arrow { color: var(--primary); font-size: 19px; margin-left: 10px; }
 .messages { padding: 24px 32px 8px; }.conversation-start { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; color: var(--muted); margin-bottom: 30px; }.start-dot { width: 4px; height: 4px; border-radius: 50%; background: #99abc2; }
 .turn { margin-bottom: 28px; }.user-message { background: #e8effd; color: #17396c; border-radius: 18px 18px 4px 18px; padding: 14px 18px; width: fit-content; max-width: 85%; margin-left: auto; font-size: 16px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
-.assistant-message { padding-top: 24px; }.assistant-label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }.assistant-mark { width: 10px; height: 10px; border-radius: 4px; border: 2px solid var(--primary); transform: rotate(-12deg); }.answer { display: block; font-size: 16px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }.replying { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-height: 28px; margin-top: 6px; }.typing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: breathe 1.2s infinite; }
+.assistant-message { padding-top: 24px; }.assistant-label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }.assistant-mark { display: block; flex-shrink: 0; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }.answer { display: block; font-size: 16px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }.replying { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-height: 28px; margin-top: 6px; }.typing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: breathe 1.2s infinite; }
 .failure { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; color: var(--error); font-size: 13px; line-height: 1.6; padding-top: 8px; }.retry { background: transparent; color: var(--primary); padding: 0 8px 0 0; font-size: 13px; line-height: 44px; cursor: pointer; }.retry[disabled] { opacity: .5; }
 .scroll-anchor { height: 10px; }.composer-area { flex-shrink: 0; padding: 14px 32px max(16px, env(safe-area-inset-bottom)); background: var(--background); }.composer-label { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin: 0 3px 8px; }.composer-status { color: var(--primary); }.composer { display: flex; align-items: flex-end; padding: 12px; gap: 12px; background: var(--surface); border: 1px solid #cdd9ea; border-radius: 18px; }.composer:focus-within { border-color: var(--primary); }.input { flex: 1; min-width: 0; width: 100%; font-size: 16px; line-height: 24px; min-height: 44px; max-height: 160px; padding: 10px 2px 10px 6px; color: var(--ink); }.input-placeholder { color: #77879c; }.send { flex-shrink: 0; width: 44px; height: 44px; border-radius: 13px; background: var(--primary); color: white; font-size: 26px; line-height: 42px; padding: 0; cursor: pointer; transition: background .16s; }.send[disabled] { background: #dce4f1; color: #8798b0; cursor: default; }.footnote { display: block; text-align: center; color: var(--muted); font-size: 10px; margin-top: 12px; }
 @keyframes breathe { 50% { opacity: .3; } }

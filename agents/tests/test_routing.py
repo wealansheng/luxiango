@@ -132,6 +132,19 @@ class PlanningModel(FakeMessagesListChatModel):
 
 
 class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_skipped_calls_do_not_consume_query_budget(self):
+        fixture = RoutingFixture()
+        model = PlanningModel(responses=[AIMessage(content="", tool_calls=[
+            {"name": "plan_transit_route", "args": {"city": "上海", "origin": "人民广场", "destination": "虹桥火车站"},
+             "id": "route", "type": "tool_call"},
+            {"name": "search_transit", "args": {"city_id": "034", "keyword": "must-not-run"},
+             "id": "skipped", "type": "tool_call"}]), AIMessage(content="路线完成。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
+            output = [item async for item in graph.stream(ChatRequest(messages=[], message="规划路线"))]
+        self.assertEqual("".join(output), "路线完成。")
+        self.assertFalse(any(call.url.params.get("keyword") == "must-not-run" for call in fixture.calls))
+
     async def test_planning_tool_flows_directly_to_streamed_answer(self):
         fixture = RoutingFixture()
         model = PlanningModel(responses=[

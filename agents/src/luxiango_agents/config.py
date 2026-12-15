@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     max_message_chars: int = Field(8000, ge=1)
     max_context_chars: int = Field(16000, ge=1)
     max_tool_calls: int = Field(4, ge=1, le=20)
+    # 人机交互不占业务查询额度；模型在单次请求内的连续规划另设预算，防止格式修正死循环。
+    max_planning_steps: int = Field(12, ge=1, le=50)
     max_output_tokens: int = Field(1024, ge=1)
     max_concurrent_requests: int = Field(8, ge=1)
     # 人机确认只保存在当前进程内；限制暂停数量和存活时间，不提供持久化恢复。
@@ -25,8 +27,8 @@ class Settings(BaseSettings):
     human_input_ttl_seconds: float = Field(900, gt=0)
     request_timeout_seconds: float = Field(120, gt=0)
     provider_timeout_seconds: float = Field(20, gt=0)
-    # 联网默认关闭；搜索累计预算与单次超时独立，并受整轮请求超时约束。
-    web_search_enabled: bool = False
+    # 环境变量和 .env 中的开关优先于此处默认值；搜索累计预算、单次和整轮超时独立限制。
+    web_search_enabled: bool = True
     bocha_api_key: SecretStr = SecretStr("")
     bocha_base_url: str = "https://api.bocha.cn"
     web_search_timeout_seconds: float = Field(8, gt=0, le=30)

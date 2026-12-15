@@ -123,6 +123,26 @@ class WebProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(create_model(settings).extra_body, expected)
 
 
+class WebStreamingApiTests(unittest.TestCase):
+    def test_disabled_search_notice_is_sent_once_over_sse(self):
+        traffic = RoutingFixture()
+        provider_client = traffic.client()
+        settings = Settings(_env_file=None, agent_api_token="fixture-only", web_search_enabled=False)
+        graph = ChatGraph(PlanningModel(responses=[search_call(city="上海")]), create_tools(ChelaileProvider(provider_client)), settings)
+        try:
+            with TestClient(create_app(settings, graph)) as client:
+                response = client.post("/internal/v1/chat/stream", headers={"Authorization": "Bearer fixture-only"},
+                                       json={"messages": [], "message": "上海攻略"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.text.count("联网搜索尚未启用；不能核实相关网页信息。"), 1)
+            self.assertEqual(response.text.count("event: answer_delta"), 1)
+            self.assertEqual(response.text.count("event: done"), 1)
+            self.assertNotIn("event: error", response.text)
+            self.assertEqual(traffic.calls, [])
+        finally:
+            asyncio.run(provider_client.aclose())
+
+
 class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
     def settings(self, **extra):
         return Settings(_env_file=None, web_search_enabled=True, bocha_api_key="fixture-only", **extra)
@@ -203,7 +223,7 @@ class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
             output = await collect(graph, "攻略")
         self.assertEqual(len(web.calls), 2)
         self.assertNotEqual(web.calls[0][0], web.calls[1][0])
-        self.assertIn("未找到可核实", "".join(item for item in output if isinstance(item, str)))
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "未找到可核实的联网信息，请尝试更明确的城市、地点或日期。")
 
     async def test_mixed_traffic_facts_survive_failed_supplementary_search(self):
         traffic, web = RoutingFixture(), SearchFixture(error=True)
@@ -233,9 +253,9 @@ class SearchGraphTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_search_is_explicit_and_no_paid_calls(self):
         traffic, web = RoutingFixture(), SearchFixture()
         async with traffic.client() as client:
-            graph = ChatGraph(PlanningModel(responses=[search_call(city="上海")]), create_tools(ChelaileProvider(client)), Settings(_env_file=None), web)
+            graph = ChatGraph(PlanningModel(responses=[search_call(city="上海")]), create_tools(ChelaileProvider(client)), Settings(_env_file=None, web_search_enabled=False), web)
             output = await collect(graph, "攻略")
-        self.assertIn("尚未启用", "".join(output))
+        self.assertEqual("".join(output), "联网搜索尚未启用；不能核实相关网页信息。")
         self.assertEqual(web.calls, [])
 
     async def test_multiple_searches_keep_their_own_city_and_share_the_turn_budget(self):

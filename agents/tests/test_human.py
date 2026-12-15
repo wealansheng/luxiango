@@ -37,6 +37,42 @@ async def run(graph, message, token=None):
 
 
 class HumanGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_six_structured_confirmations_do_not_consume_business_quota_or_accumulate_planning_steps(self):
+        fixture = RoutingFixture()
+        questions = [ask_call(f"ask_{index}", [text_field(f"field_{index}", f"确认项目{index}")]) for index in range(6)]
+        model = PlanningModel(responses=[*questions,
+            route_call("route", city="上海", origin="人民广场", destination="虹桥火车站"), AIMessage(content="确认完成，路线已规划。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)),
+                              Settings(_env_file=None, max_tool_calls=1, max_planning_steps=1))
+            paused = (await run(graph, "安排出行"))[0]
+            for index in range(6):
+                self.assertIsInstance(paused, InputRequired)
+                self.assertEqual(fixture.calls, [])
+                output = [value async for value in graph.stream(ChatRequest(messages=[], message="提交确认", resume_token=paused.resume_token,
+                    human_input={"action": "submit", "values": {f"field_{index}": "已确认"}}))]
+                if index < 5:
+                    paused = output[0]
+            self.assertEqual("".join(output), "确认完成，路线已规划。")
+            self.assertEqual(len(graph.checkpointer.storage), 0)
+        self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
+
+    async def test_confirmation_after_exhausting_queries_is_allowed_and_resume_gets_fresh_query_budget(self):
+        fixture = RoutingFixture()
+        fixture.start.append({**fixture.start[0], "address": "另一地址", "lat": 31.5})
+        model = PlanningModel(responses=[
+            route_call("ambiguous", city="上海", origin="人民广场", destination="虹桥火车站"),
+            ask_call("confirm", [text_field("address", "具体地址")]),
+            route_call("resolved", city="上海", origin="人民广场", destination="虹桥火车站", origin_address="黄浦区人民大道185号"),
+            AIMessage(content="路线已规划。")])
+        async with fixture.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, max_tool_calls=1))
+            paused = (await run(graph, "规划路线"))[0]
+            self.assertIsInstance(paused, InputRequired)
+            output = await run(graph, "选择黄浦区人民大道185号", paused.resume_token)
+        self.assertEqual("".join(output), "路线已规划。")
+        self.assertEqual(sum(call.url.path == "/v1/transit/plan" for call in fixture.calls), 1)
+
     async def test_missing_origin_pauses_without_queries_then_resumes_saved_destination(self):
         fixture = RoutingFixture()
         model = PlanningModel(responses=[ask_call("first"),
@@ -154,7 +190,7 @@ class HumanApiTests(unittest.TestCase):
         import httpx
         provider_client = httpx.AsyncClient(base_url="http://transit", transport=httpx.MockTransport(fixture.handler))
         graph = ChatGraph(model, create_tools(ChelaileProvider(provider_client)), Settings(_env_file=None))
-        app = create_app(Settings(_env_file=None, agent_api_token="secret", max_concurrent_requests=1), graph)
+        app = create_app(Settings(_env_file=None, agent_api_token="secret", max_concurrent_requests=1, web_search_enabled=False), graph)
         with TestClient(app) as client:
             headers = {"Authorization": "Bearer secret"}
             response = client.post("/internal/v1/chat/stream", headers=headers, json={"messages": [], "message": "上海去虹桥火车站"})
