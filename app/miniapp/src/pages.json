@@ -1,0 +1,4 @@
+{
+  "pages": [{ "path": "pages/chat/index", "style": { "navigationStyle": "custom", "disableScroll": true } }],
+  "globalStyle": { "navigationBarTitleText": "路享 Go", "backgroundColor": "#f7f9fc" }
+}

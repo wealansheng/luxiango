@@ -1,0 +1,399 @@
+{
+  "name": "chelaile-api-server",
+  "source_repository": "https://github.com/Justintunsday/chelaile-api-server",
+  "source_commit": "422402a5c6434e858f3525ad7001cae8a034a04b",
+  "files": [
+    {
+      "path": "dist/constants.d.ts",
+      "sha256": "f7911a494067dadf5cdce50138b4d39025fa62e70ac5034f9748bf7adee648ff"
+    },
+    {
+      "path": "dist/constants.d.ts.map",
+      "sha256": "e3ad2664a81b407df06b4d8c1601d1a3690703d79a8bfee9066dc8728486086e"
+    },
+    {
+      "path": "dist/constants.js",
+      "sha256": "62fbb90379ab56c738b405d9b6ed007d9b89e5b5f702b124a6de643e1d59ae1b"
+    },
+    {
+      "path": "dist/constants.js.map",
+      "sha256": "cf7f19e79fc945c1d55cd40bd1d48a4952e721db782fc0faf25ce5b2ac931ca4"
+    },
+    {
+      "path": "dist/format.d.ts",
+      "sha256": "dbecbe1d8bc92afe3a513d7e1fb5d0f4e843ebe03c136224ee6fe89edf25a4e2"
+    },
+    {
+      "path": "dist/format.d.ts.map",
+      "sha256": "3668fbe93d99a2b10b367850d70155feeaf6db31f16f0b0820ce032d6fe4840d"
+    },
+    {
+      "path": "dist/format.js",
+      "sha256": "fac918848e0ab8dc7871048d4b5ceacaf213b4896f05a4fc5410cfa783840de5"
+    },
+    {
+      "path": "dist/format.js.map",
+      "sha256": "2aeb02ff67dcbd06159cba66066c6b333e7acadeca5fb531d995b6043cfe5869"
+    },
+    {
+      "path": "dist/http-client.d.ts",
+      "sha256": "cd94e4ca24ec9b9625d033a33265ad0bcacca2eec8300990711e623129fdb08f"
+    },
+    {
+      "path": "dist/http-client.d.ts.map",
+      "sha256": "ddfcd628f871d3a0b4edb2729914c25f6b127e6557455b3f6535c31fa22804ca"
+    },
+    {
+      "path": "dist/http-client.js",
+      "sha256": "205f9833c81b5549a8ab9fed490f5935bcb78f9849e8ed6dd7c8c361706eece8"
+    },
+    {
+      "path": "dist/http-client.js.map",
+      "sha256": "ef508f48a789492f9cab088aa465c94ba610af75bfcf4526e6f68bed38227a7c"
+    },
+    {
+      "path": "dist/index.d.ts",
+      "sha256": "28f6febb9b51e593316bd49c125cf3170875188867bb71d4d4a43f01b274b964"
+    },
+    {
+      "path": "dist/index.d.ts.map",
+      "sha256": "ed0c415f672448fd3d813cc929c78d1e24412d4a0e1e47e42e17cb67a67f08da"
+    },
+    {
+      "path": "dist/index.js",
+      "sha256": "45b51c23acfcf3d5f0d07ad577ac4520cc2f5af41113c46b9a36fee590a86e68"
+    },
+    {
+      "path": "dist/index.js.map",
+      "sha256": "72ea892ccb1e1d7af6f4f77b680e6f358e22c13056665e8956c07495d9f7ae0e"
+    },
+    {
+      "path": "dist/server.d.ts",
+      "sha256": "1bdaab87b793f49e745a6a1700bd74197b0a088d4e90ddc6f5bcb1a227fe826b"
+    },
+    {
+      "path": "dist/server.d.ts.map",
+      "sha256": "003491c3d329f70892f1d153e94000571d3b0fbe907f22ef334905f6a8a24929"
+    },
+    {
+      "path": "dist/server.js",
+      "sha256": "063b57846c5eda1aa2003a66a61d4f489b1782f714d8ccc7f09dbb525ed46d04"
+    },
+    {
+      "path": "dist/server.js.map",
+      "sha256": "45e45729f80398b4279082a202e725ba7c0ced015849ae1903d760cfd49229fe"
+    },
+    {
+      "path": "dist/types.d.ts",
+      "sha256": "edf22ca59b2e695770483b3c628bf63fbd6119c745230e05a59bedafc38dddf1"
+    },
+    {
+      "path": "dist/types.d.ts.map",
+      "sha256": "a24dfdc74c0cbf1c6b38bf56627e1536e334d1aee5344ca9f3c956387cb5183e"
+    },
+    {
+      "path": "dist/types.js",
+      "sha256": "01ae2a5b120382f9a648ced7ee8507493a134f216d100fc61600c6c9738235d2"
+    },
+    {
+      "path": "dist/types.js.map",
+      "sha256": "a7de897b48fe57bf54d6f84169135ff2e89e2fc95ea0a0a815761cc29a41efee"
+    },
+    {
+      "path": "dist/upstream-http.d.ts",
+      "sha256": "b22a755935651ec1906cb529c25546b8ef63ec114d119fb82f24a2364f31b349"
+    },
+    {
+      "path": "dist/upstream-http.d.ts.map",
+      "sha256": "bd4329d12fb4d05714b6d813048245df3e6bd4a872ef996ddf485237e1e0722f"
+    },
+    {
+      "path": "dist/upstream-http.js",
+      "sha256": "896cea3c0a11f7ebafc7f6a54a30dc641cfb49fe4345dd4fd0ff4a02d8259bf8"
+    },
+    {
+      "path": "dist/upstream-http.js.map",
+      "sha256": "f9e26813db51eb327201f32139b928d3c00d38fb79d9e279f339b7b77aba4fca"
+    },
+    {
+      "path": "dist/api/auth.d.ts",
+      "sha256": "1a3bfb3010ddebdbebe889a31251042dfe354df6b522208fd644f76329b02992"
+    },
+    {
+      "path": "dist/api/auth.d.ts.map",
+      "sha256": "3415e7618e6e8b2cce33fc7651924cf73468de219b1d08c2d5ca3430c272f188"
+    },
+    {
+      "path": "dist/api/auth.js",
+      "sha256": "a02f344aaca4e9a5aeb5fcceae9ffd05a6805daa65c9449347a706b7c0631b83"
+    },
+    {
+      "path": "dist/api/auth.js.map",
+      "sha256": "3ef5257fa68d4bcddbd0e780798600a9fdf9a71a518a9d59cc636cc51d515ca2"
+    },
+    {
+      "path": "dist/api/city-dataset.d.ts",
+      "sha256": "60a7569c9c15e5d1854db77b3a3d32e466ca332939c4ea55cd6e433b1d7a66f9"
+    },
+    {
+      "path": "dist/api/city-dataset.d.ts.map",
+      "sha256": "ad7c6fbc0a36e526389c23846e14b31ee45abfbf1296187ec68301cab583c4d4"
+    },
+    {
+      "path": "dist/api/city-dataset.js",
+      "sha256": "3c6d191c9239bcdaf844ccb25d3a89bd704f3f84253b36d6731a2d57346f4bd6"
+    },
+    {
+      "path": "dist/api/city-dataset.js.map",
+      "sha256": "0cde43a5d1a9721798c6a8d0dc0b8e264e7ff7a47b11cfac68907b3522e727bc"
+    },
+    {
+      "path": "dist/api/config.d.ts",
+      "sha256": "56792df7168be14087cb92533cbbd1e3e1e3c491210f5d50adde15adec3768b3"
+    },
+    {
+      "path": "dist/api/config.d.ts.map",
+      "sha256": "e66d836807c90f81816e24a8e7a4c93f53513e3997f1a94abfa69537d1f41fe0"
+    },
+    {
+      "path": "dist/api/config.js",
+      "sha256": "e375fa8e2c405e6a979bd19478d18e418e1f0a657153498f3c44499b65c2b032"
+    },
+    {
+      "path": "dist/api/config.js.map",
+      "sha256": "8d1d9796287168def32922c85e924156533bcbedf490ee78fd8276ceee472bb6"
+    },
+    {
+      "path": "dist/api/data.d.ts",
+      "sha256": "81f0117b5b85ee6248ab68ff9e5de2a25307cd5e8a030b147a2b2ce21fc28c34"
+    },
+    {
+      "path": "dist/api/data.d.ts.map",
+      "sha256": "71603d621cc9dd326a627a2d01e8455781d0ef02d64ef419e41047c3e46af2d8"
+    },
+    {
+      "path": "dist/api/data.js",
+      "sha256": "2280af0645c165767ca3fae43cdf0f81bcd28f60786737c09f8909b9a0189a14"
+    },
+    {
+      "path": "dist/api/data.js.map",
+      "sha256": "bc850d12dcc0ea5abd6ea84488e153f546fd5e7618f6decf0a3137e285a6e7df"
+    },
+    {
+      "path": "dist/api/errors.d.ts",
+      "sha256": "05a4009b0adcc773e3a1e768c73a404d8fec152b7944ecc55cec2d01d53fa885"
+    },
+    {
+      "path": "dist/api/errors.d.ts.map",
+      "sha256": "ac130e34a256730eda284d6a550ede2a45b13fcb9fe9a2aa2ff9ec75622485dd"
+    },
+    {
+      "path": "dist/api/errors.js",
+      "sha256": "eff7f0a39c7308b9c431d983ab73e2dd208a21dfaf3cede0af13e3f7534a419c"
+    },
+    {
+      "path": "dist/api/errors.js.map",
+      "sha256": "69041aa734e6fc15ec992d5ff6630b93ee31e0a00bfc096de08c204b8ed5904e"
+    },
+    {
+      "path": "dist/api/handlers.d.ts",
+      "sha256": "ebc761e5b829d938cf579840cac1fb0e688b61be4abbb069b555bd3a779c2a7e"
+    },
+    {
+      "path": "dist/api/handlers.d.ts.map",
+      "sha256": "0acedff565a42a23b093746dc7fe413829e9afe42bb8f0f68ba839efb5f0ca20"
+    },
+    {
+      "path": "dist/api/handlers.js",
+      "sha256": "6830781ae378275cbf13a76134b8f9451417c39995b0c4e1e3a533e26295de74"
+    },
+    {
+      "path": "dist/api/handlers.js.map",
+      "sha256": "291fcabc218c59cba88ba21dffb31bc1334bd300e2746157f9e6bd46fde9fdf3"
+    },
+    {
+      "path": "dist/api/http.d.ts",
+      "sha256": "ef7f323c5d2e60e02e648dbdae9a7c02967ddc802862438fc7a6a8890dade491"
+    },
+    {
+      "path": "dist/api/http.d.ts.map",
+      "sha256": "8fa1d54a888bc7d1e67d5f4b9f70746b4d1b468fa9ac5c1dec1fa0900f983811"
+    },
+    {
+      "path": "dist/api/http.js",
+      "sha256": "c2de3c0511a5a97a631585e67957bd9820a69a80e123a989274a000912f64426"
+    },
+    {
+      "path": "dist/api/http.js.map",
+      "sha256": "8a8c7e7753a3c3d004f8c086fbe05897b02f182e808c3f8b976fe508dcf6e5b9"
+    },
+    {
+      "path": "dist/api/router.d.ts",
+      "sha256": "6d601a94cf15981d6aae8f5892f3191131a272b5dced610e2f6ae8fd0a4a4a2d"
+    },
+    {
+      "path": "dist/api/router.d.ts.map",
+      "sha256": "517b50b1ee7b60d4fc367ea790b3f3349ba63c05a22057bf63d36d2ea34dc973"
+    },
+    {
+      "path": "dist/api/router.js",
+      "sha256": "37f7fff3e96c89f71df385d3bb1526753b32c176e3040838f2f795f9ad62aa54"
+    },
+    {
+      "path": "dist/api/router.js.map",
+      "sha256": "0b2a6c4989e18388138214667dd56256d4e1df4a29c25b56026f6c1a7a08079c"
+    },
+    {
+      "path": "dist/api/schemas.d.ts",
+      "sha256": "224c658245545f05dd643fba1843a87e01b5d81f20a3f4b13318e4c3eae689af"
+    },
+    {
+      "path": "dist/api/schemas.d.ts.map",
+      "sha256": "8ba5a32e748750b28a6876127c53346ee3fa50990813bb85b1d8dcf510a513d0"
+    },
+    {
+      "path": "dist/api/schemas.js",
+      "sha256": "99c88168c408909cc588d5e307c516db054cfcdb1bfe1ecfec42e78e0eb77240"
+    },
+    {
+      "path": "dist/api/schemas.js.map",
+      "sha256": "94614ee279e575a14ef7703b01700b9d617d641c50b0da645f016a1236560e4e"
+    },
+    {
+      "path": "dist/api/server.d.ts",
+      "sha256": "640089e302366a9acb182de5c6a1af082044b6494a10e94d661806b21cd3dace"
+    },
+    {
+      "path": "dist/api/server.d.ts.map",
+      "sha256": "4becb488aed3ee1ca9e0b4ddd94aea91594c22260971f95cf5ed06b958fe7f71"
+    },
+    {
+      "path": "dist/api/server.js",
+      "sha256": "7271f44bd4b02485674f3f163b110466a254b58956d89c248447e87526f16bc0"
+    },
+    {
+      "path": "dist/api/server.js.map",
+      "sha256": "1e12cea9f107a77b116c39ee1b337da1e88bc1acee1b03ed0293a9f89986a1c5"
+    },
+    {
+      "path": "dist/api/version.d.ts",
+      "sha256": "38b3e2645f03fa9a5ceba366b55bc757fcff189b4a464e812c89ba9972349ff8"
+    },
+    {
+      "path": "dist/api/version.d.ts.map",
+      "sha256": "690734704f94b92d772fa1410e3c8ff1581d0cf79b5290ab83e7049e51a16ae0"
+    },
+    {
+      "path": "dist/api/version.js",
+      "sha256": "811b10beafa0c524e9711b6d66c32fb62d76eb4d4a300c6f4aab833ef674b7d8"
+    },
+    {
+      "path": "dist/api/version.js.map",
+      "sha256": "87a445e907925ba7a83f75767cefa241f48ae025e69f72a25315593517d2be3b"
+    },
+    {
+      "path": "dist/tools/city.d.ts",
+      "sha256": "32e8dfd743e0607eec78826fbea20d16f4f918b615c05611b9047526ff81fc54"
+    },
+    {
+      "path": "dist/tools/city.d.ts.map",
+      "sha256": "80564a8b0dc2518a41314e40ef6aabc8a91ed2cdb5c29dc0168823007d80d8ef"
+    },
+    {
+      "path": "dist/tools/city.js",
+      "sha256": "d03692e0686ad364d5c4e94d937c710445d3c1674790afb71c5d26838734e5f2"
+    },
+    {
+      "path": "dist/tools/city.js.map",
+      "sha256": "9aec245070df734618c62677283413e315869a04e98dab938385cde454837538"
+    },
+    {
+      "path": "dist/tools/geo.d.ts",
+      "sha256": "4fb78b3570eb17c76f8f33dc34cdac1381299035a62f737499ab9869b51d3022"
+    },
+    {
+      "path": "dist/tools/geo.d.ts.map",
+      "sha256": "5fe5dc0ad2f685b855f161ae60de55ff26d275130949d829e22e43134409505c"
+    },
+    {
+      "path": "dist/tools/geo.js",
+      "sha256": "34f1f22139b0470b38974bd72ad1744c5998342cd0c33090bb2f1bfd3de4ee7e"
+    },
+    {
+      "path": "dist/tools/geo.js.map",
+      "sha256": "80f582d8a2ae56bdc7d92bd465d11f94a83095c9f0546dc1a6669d96653f3628"
+    },
+    {
+      "path": "dist/tools/lines.d.ts",
+      "sha256": "b5e03dce6bb9a4956489a5c790b2598d5aec1beef5d530a2b652fccd154abf05"
+    },
+    {
+      "path": "dist/tools/lines.d.ts.map",
+      "sha256": "86b667111766f38b11fe15af01687a8c31fb4b2e3bfe59298ac076f50b021c50"
+    },
+    {
+      "path": "dist/tools/lines.js",
+      "sha256": "d6eca0819120b90b8e88215f10a0563a226dfea6938523ed39eb48682e621aa4"
+    },
+    {
+      "path": "dist/tools/lines.js.map",
+      "sha256": "b4b0fd5b841b4c0c50836233c14127087b5d757faf6ddb9f194d1a5a1609cb5d"
+    },
+    {
+      "path": "dist/tools/search.d.ts",
+      "sha256": "aae4e6718862cc5e85ba76c715974e47aa82258e964052b68059865e4262aa61"
+    },
+    {
+      "path": "dist/tools/search.d.ts.map",
+      "sha256": "68d089b61d4184907ae499f45e37e64e0662c3b2e5ae902c711d5f77cd7064ac"
+    },
+    {
+      "path": "dist/tools/search.js",
+      "sha256": "5fae9fb5cf1b153d4f62d62bdde1a48091fe5fd9a272b5fe4f7137d14215f946"
+    },
+    {
+      "path": "dist/tools/search.js.map",
+      "sha256": "ca5b9d90024b7dc0d0f87fa47e56ab42429610e8ad49a0dbbf0d1c5b248d2b25"
+    },
+    {
+      "path": "dist/tools/stops.d.ts",
+      "sha256": "08a547f0cad0a9e7ca5098ba9737461c8bda92fa9e60c920c1a662667af00152"
+    },
+    {
+      "path": "dist/tools/stops.d.ts.map",
+      "sha256": "f2bd0a740bacb75973e7a70aea344c9ad5665187fbbb7a8979ac4241f19ab936"
+    },
+    {
+      "path": "dist/tools/stops.js",
+      "sha256": "272bf578269a45e901eec3c43f80a09d223880368757d22632494a81e8de89b6"
+    },
+    {
+      "path": "dist/tools/stops.js.map",
+      "sha256": "317cbf7883ffcd76cda6425a34a561c1d1a1523c715f0481878d94915646c139"
+    },
+    {
+      "path": "dist/tools/transit.d.ts",
+      "sha256": "ba32f1a62bd09a18d5feeff37141ebe953946d4d16d67db5871422e9ed3d73db"
+    },
+    {
+      "path": "dist/tools/transit.d.ts.map",
+      "sha256": "4d89fac1471617864b66eff74badb9036a6dfef34ed7c78934b4aea34b314ac0"
+    },
+    {
+      "path": "dist/tools/transit.js",
+      "sha256": "22d729182e651ad70a54801508b04e928e991b0150f37f3cc2fd3db35325916a"
+    },
+    {
+      "path": "dist/tools/transit.js.map",
+      "sha256": "92ac400293dd2d5ccacf113ac21ae85f2382b4d7a8752b01dcc8902b4a37b955"
+    },
+    {
+      "path": "data/cities.json",
+      "sha256": "518387daf343cf8df08d089fe82ebed7f17acf0c3ab088083dbe4a5c2d0a820e"
+    }
+  ],
+  "imported_from": "local sibling checkout",
+  "version": "2.0.0",
+  "artifact_origin": "Existing dist and data copied from source checkout; not rebuilt during import",
+  "imported_at": "2026-12-15"
+}

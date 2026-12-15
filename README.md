@@ -1,0 +1,70 @@
+# 路享 Go · Luxiango
+
+按 [首版架构](docs/LUXIANGO_ARCHITECTURE.md) 建立的公共交通聊天项目：uni-app 小程序发送消息，Spring Boot 转发 SSE，Python 使用 LangChain / LangGraph 按需调用车来了服务并生成回复。多轮历史只保留在当前页面，不使用数据库。
+
+当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。实时到站、地图、账号和历史持久化尚未接入聊天流程。
+
+可以直接问“上海从人民广场到虹桥火车站，少走路”，继续追问“改成少换乘”。Agent 会结合当前页面历史使用已确认的城市和起终点重新规划；缺少信息或地点重名时通过聊天追问。路线回复包括预计耗时、步行距离、线路、上下车站和换乘。
+
+## 本地启动
+
+环境：Node.js 22、JDK 21、Maven 3.9、Python 3.12 和 uv。各步骤从仓库根目录运行，PowerShell 示例见下方。
+
+先安装依赖并构建后端：
+
+```powershell
+npm --prefix chelaile-api-server ci --omit=dev --ignore-scripts
+uv sync --project agents --locked
+mvn -f backend/pom.xml package
+npm --prefix app/miniapp ci --ignore-scripts
+```
+
+复制配置模板，已有配置时保留自己的文件：
+
+```powershell
+Copy-Item agents/.env.example agents/.env
+Copy-Item backend/.env.example backend/.env
+Copy-Item chelaile-api-server/.env.example chelaile-api-server/.env
+Copy-Item app/miniapp/.env.example app/miniapp/.env
+```
+
+在 `agents/.env` 中填写 `MODEL_API_KEY`、`MODEL_BASE_URL` 和 `MODEL_NAME`。模型必须支持 OpenAI Chat Completions 兼容接口、工具调用和流式输出。后端和 Agent 的 `AGENT_API_TOKEN` 必须相同；模板值仅用于本地开发。没有模型凭据时 Agent 存活检查可通过，就绪检查及聊天会提示未配置。
+
+分别在四个终端运行：
+
+```powershell
+.\scripts\dev.ps1 chelaile
+.\scripts\dev.ps1 agents
+.\scripts\dev.ps1 backend
+.\scripts\dev.ps1 miniapp
+```
+
+该脚本显式加载所选服务目录的 `.env`，不输出配置值。后端也支持从仓库根目录或 `backend/` 直接启动时自动加载 `backend/.env`；后端配置使用不带引号的 `KEY=value`，进程环境变量优先。修改配置后需要重启对应服务。打开 [H5 开发页面](http://127.0.0.1:5173/)，其 `/api` 请求由 Vite 转发到后端。
+
+| 服务 | 本地地址 | 健康检查 |
+| --- | --- | --- |
+| 后端 | `http://127.0.0.1:8080` | `/health/live`、`/health/ready` |
+| Agent | `http://127.0.0.1:8000` | `/health/live`、`/health/ready` |
+| 车来了 | `http://127.0.0.1:8787` | `/v1/health`，启用 API Key 后需相应请求头 |
+
+小程序编译使用 `npm --prefix app/miniapp run build:mp-weixin`，然后在微信开发者工具导入 `app/miniapp/dist/build/mp-weixin`。在源码 `manifest.json` 中填写自己的微信 AppID；分块请求要求基础库至少 2.20.2。真机使用可访问的 HTTPS 后端地址，设置 `VITE_API_BASE_URL` 并配置微信 request 合法域名，重新编译后验证。
+
+## 验证
+
+安装依赖后执行 `.\scripts\check.ps1`：运行 Agent、后端、交通运行包和前端测试，进行前端类型检查，并构建 JAR、H5 和微信小程序。
+
+跨服务联调使用真实 Java、真实 LangGraph 和已导入的车来了 HTTP 服务，仅模型采用本地 OpenAI 协议替身，不使用付费模型密钥：
+
+```powershell
+.\agents\.venv\Scripts\python.exe scripts/e2e.py
+# 额外请求真实车来了搜索及路线规划上游：
+.\agents\.venv\Scripts\python.exe scripts/e2e.py --live-transit
+```
+
+脚本使用临时端口和配置，结束后关闭所有测试进程。验证城市查询、上海 71 路搜索、人民广场至虹桥火车站的路线规划、模型故障返回及非法消息拒绝。正式模型接入和微信真机行为仍需使用自己的配置验收。
+
+## 接口与部署
+
+对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件统一为 `answer_delta`、`done` 和 `error`。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
+
+交通服务是从同级仓库导入的 v2.0.0 运行包，来源、产物校验及真实接口见 [接入记录](docs/CHELAILE_INTEGRATION.md)。部署配置和已知限制见 [运行与部署](docs/DEVELOPMENT.md)。

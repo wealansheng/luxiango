@@ -1,0 +1,28 @@
+server:
+  port: ${SERVER_PORT:8080}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  tomcat:
+    connection-timeout: 15s
+spring:
+  config:
+    import:
+      - optional:file:./.env[.properties]
+      - optional:file:./backend/.env[.properties]
+  application:
+    name: luxiango-backend
+  threads:
+    virtual:
+      enabled: true
+luxiango:
+  agent-base-url: ${AGENT_BASE_URL:http://127.0.0.1:8000}
+  agent-api-token: ${AGENT_API_TOKEN:}
+  max-body-bytes: ${MAX_BODY_BYTES:65536}
+  max-history-messages: ${MAX_HISTORY_MESSAGES:40}
+  max-message-chars: ${MAX_MESSAGE_CHARS:8000}
+  max-context-chars: ${MAX_CONTEXT_CHARS:16000}
+  max-concurrent-requests: ${MAX_CONCURRENT_REQUESTS:16}
+  connect-timeout: 10s
+  headers-timeout: 20s
+  request-timeout: ${REQUEST_TIMEOUT:125s}
+  idle-timeout: 130s
+  heartbeat-interval: 10s
