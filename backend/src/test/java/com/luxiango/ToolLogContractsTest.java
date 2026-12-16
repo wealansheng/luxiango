@@ -19,6 +19,11 @@ class ToolLogContractsTest {
         assertFalse(log.containsKey("private"));
     }
 
+    @Test void acceptsFourThousandEmojiBecauseLimitCountsCodePoints() throws Exception {
+        var log = ToolLogContracts.toolLog(json.readTree("{\"name\":\"x\",\"args\":\"" + "😀".repeat(4000) + "\",\"status\":\"ok\",\"result\":\"\",\"error_code\":\"\",\"duration_ms\":1}"));
+        assertEquals(4000, ((String) log.get("args")).codePointCount(0, ((String) log.get("args")).length()));
+    }
+
     @Test void rejectsUnknownStatusOversizedPayloadAndNegativeDuration() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> ToolLogContracts.toolLog(json.readTree("{\"name\":\"x\",\"args\":\"\",\"status\":\"weird\",\"result\":\"\",\"error_code\":\"\",\"duration_ms\":1}")));
         assertThrows(IllegalArgumentException.class, () -> ToolLogContracts.toolLog(json.readTree("{\"name\":\"x\",\"args\":\"" + "a".repeat(4001) + "\",\"status\":\"ok\",\"result\":\"\",\"error_code\":\"\",\"duration_ms\":1}")));

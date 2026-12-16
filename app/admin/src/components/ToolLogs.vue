@@ -2,11 +2,27 @@
 import { computed } from 'vue';
 import { toolNames } from '../usage-view';
 
+// logs 来自会话轮次 artifacts.tool_logs，由后端按白名单字段写入。
 const props = defineProps<{ logs?: Record<string, any>[] }>();
 const rows = computed(() => Array.isArray(props.logs) ? props.logs : []);
-const statusLabels: Record<string, string> = { ok: '成功', error: '失败', invalid_arguments: '参数无效', skipped: '已跳过' };
-function label(status: string) { return statusLabels[status] || status || '未知'; }
-function tagType(status: string) { return status === 'ok' ? 'success' : status === 'error' ? 'danger' : 'info'; }
+
+// 与后端 ToolLogContracts 支持的状态枚举保持一致。
+const statusLabels: Record<string, string> = {
+  ok: '成功',
+  error: '失败',
+  invalid_arguments: '参数无效',
+  skipped: '已跳过',
+};
+
+/** 状态显示文字；未知值回退为原始值，兼容后续新增状态。 */
+function label(status: string) {
+  return statusLabels[status] || status || '未知';
+}
+
+/** 成功用绿色标签，失败用红色标签，其余用灰色提示。 */
+function tagType(status: string) {
+  return status === 'ok' ? 'success' : status === 'error' ? 'danger' : 'info';
+}
 </script>
 
 <template>

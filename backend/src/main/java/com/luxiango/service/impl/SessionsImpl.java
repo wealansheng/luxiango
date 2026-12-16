@@ -39,7 +39,6 @@ public class SessionsImpl implements Sessions {
             throw new ApiException(403, "CSRF_INVALID", "页面验证已失效，请刷新后重试。");
     }
     public Map<String,Object> issue(HttpServletRequest request, HttpServletResponse response, String realm, String id, boolean nativeClient) {
-        String table = realm.equals("admin") ? "sys_admin" : "app_user";
         var row = db.sessionAccount(realm,id);
         if (!Db.flag(row.get("enabled"))) throw ApiException.forbidden();
         String token = SessionTokens.random(), hash = SessionTokens.digest(token), key = "lx:auth:" + realm + ":" + hash;
@@ -67,7 +66,6 @@ public class SessionsImpl implements Sessions {
         if (encoded == null) return null;
         var session = db.object(encoded);
         if (bearer != Db.flag(session.get("native")) || realm.equals("admin") && bearer) return null;
-        String table = realm.equals("admin") ? "sys_admin" : "app_user";
         var rows = db.sessionStatus(realm,(String)session.get("id"));
         if (rows.isEmpty() || !Db.flag(rows.getFirst().get("enabled")) || ((Number)rows.getFirst().get("auth_version")).intValue() != ((Number)session.get("version")).intValue()) {
             redis.delete(key); return null;

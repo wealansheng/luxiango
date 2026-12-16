@@ -86,7 +86,7 @@ pm2 save
 
 PM2 配置不会自动加载 `.env`。必要时设置 `PYTHON_BIN`、`JAVA_BIN` 为实际解释器绝对路径，确保它们在部署用户下可执行。更新环境后使用 `pm2 restart deploy/ecosystem.config.cjs --update-env`，开机启动按服务器的 PM2 配置完成。
 
-`deploy/nginx/luxiango.conf` 是待填域名和证书路径的示例，只公开聊天接口。后端、Agent 和车来了监听内网或本机，流式路径关闭缓冲和压缩，代理等待时间覆盖服务端执行时长；客户端断线后各层释放连接，不保存后台任务。将小程序请求地址指向 Nginx 的 HTTPS 域名。
+`deploy/nginx/luxiango.conf` 是待填域名和证书路径的示例，公开聊天、认证与管理端 API，并托管管理端静态资源。后端、Agent 和车来了监听内网或本机，流式路径关闭缓冲和压缩，代理等待时间覆盖服务端执行时长；客户端断线后各层释放连接，不保存后台任务。将小程序请求地址指向 Nginx 的 HTTPS 域名。
 
 ## 当前验证与限制
 
