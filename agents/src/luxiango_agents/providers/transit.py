@@ -1,4 +1,4 @@
-"""交通规划组合：优先已有交通接口，缺覆盖或地点时用地图，再由图安排联网补充。"""
+"""交通规划组合：优先已有交通接口，缺覆盖或地点时用地图。"""
 import asyncio
 
 from ..errors import ChatError
@@ -24,7 +24,7 @@ class TransitPlanner:
         except (ChatError, TimeoutError) as exc:
             if isinstance(exc, ChatError) and exc.code == "INVALID_TOOL_CALL":
                 raise
-            # 地图不可用时保留最初查询结果，继续由已有网页兜底流程处理。
-            return {**original, "map_fallback": "unavailable"}
-        return {**value, "primary_status": original["status"], "primary_reason": original.get("reason", ""),
-                "supplemental_search": value.get("status") == "ok"}
+            code = exc.code if isinstance(exc, ChatError) else "MAP_TIMEOUT"
+            message = exc.message if isinstance(exc, ChatError) else "地图查询超时，请稍后重试。"
+            return {**original, "status": "unavailable", "map_fallback": "unavailable", "error_code": code, "message": message}
+        return {**value, "primary_status": original["status"], "primary_reason": original.get("reason", "")}

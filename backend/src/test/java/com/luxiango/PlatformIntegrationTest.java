@@ -37,19 +37,20 @@ class PlatformIntegrationTest {
     static final AtomicInteger CALLS=new AtomicInteger();
     static final AtomicReference<String> LAST_BODY=new AtomicReference<>("");
     static final AtomicReference<String> USAGE_FINGERPRINT=new AtomicReference<>("mismatched-store");
+    static final AtomicReference<String> MAP_HEALTH=new AtomicReference<>("{\"enabled\":true,\"configured\":true,\"status\":\"not_checked\"}");
     static {
         try {
             PROVIDER=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
             PROVIDER.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             PROVIDER.createContext("/health/ready",exchange->{
-                byte[] value=("{\"status\":\"ok\",\"model_configured\":true,\"usage_reporting\":{\"status\":\"ok\",\"store_fingerprint\":\""+USAGE_FINGERPRINT.get()+"\"}}").getBytes(StandardCharsets.UTF_8);
+                byte[] value=("{\"status\":\"ok\",\"model_configured\":true,\"tencent_map\":"+MAP_HEALTH.get()+",\"usage_reporting\":{\"status\":\"ok\",\"store_fingerprint\":\""+USAGE_FINGERPRINT.get()+"\"}}").getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type","application/json");exchange.sendResponseHeaders(200,value.length);exchange.getResponseBody().write(value);exchange.close();
             });
             PROVIDER.createContext("/internal/v1/chat/stream",exchange->{
                 CALLS.incrementAndGet();String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);LAST_BODY.set(body);
                 exchange.getResponseHeaders().add("Content-Type","text/event-stream");exchange.sendResponseHeaders(200,0);
                 String token="t".repeat(43);
-                String event=body.contains("need-input")?"event: answer_delta\ndata: {\"content\":\"请确认起点\"}\n\nevent: input_required\ndata: {\"question\":\"请确认起点\",\"fields\":[\"origin\"],\"resume_token\":\""+token+"\"}\n\nevent: done\ndata: {}\n\n":body.contains("model-failure")?"event: error\ndata: {\"code\":\"MODEL_UNAVAILABLE\",\"message\":\"暂不可用\"}\n\n":"event: answer_delta\ndata: {\"content\":\"测试回复🚍\"}\n\nevent: done\ndata: {}\n\n";
+                String event=body.contains("tool-log")?"event: tool_log\ndata: {\"name\":\"plan_transit_route\",\"args\":\"{}\",\"status\":\"ok\",\"result\":\"ok\",\"error_code\":\"\",\"duration_ms\":12,\"started_at\":\"2026-01-01T00:00:00Z\"}\n\n"+"event: answer_delta\ndata: {\"content\":\"工具已调用\"}\n\nevent: done\ndata: {}\n\n":body.contains("need-input")?"event: answer_delta\ndata: {\"content\":\"请确认起点\"}\n\nevent: input_required\ndata: {\"question\":\"请确认起点\",\"fields\":[\"origin\"],\"resume_token\":\""+token+"\"}\n\nevent: done\ndata: {}\n\n":body.contains("model-failure")?"event: error\ndata: {\"code\":\"MODEL_UNAVAILABLE\",\"message\":\"暂不可用\"}\n\n":"event: answer_delta\ndata: {\"content\":\"测试回复🚍\"}\n\nevent: done\ndata: {}\n\n";
                 exchange.getResponseBody().write(event.getBytes(StandardCharsets.UTF_8));exchange.close();
             });
             PROVIDER.createContext("/sns/jscode2session",exchange->{
@@ -85,6 +86,7 @@ class PlatformIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired StringRedisTemplate redis;
     @Autowired MaintenanceJobs jobs;
+    @Autowired com.luxiango.config.RetiredSearchCleanup retiredSearchCleanup;
     @Autowired OperationsMapper operations;
     @Autowired org.springframework.core.env.Environment environment;
     Browser admin;
@@ -123,8 +125,66 @@ class PlatformIntegrationTest {
         var payload=chat(conversation,"hello");int before=CALLS.get();var response=first.call("/api/v1/chat/stream","POST",payload);assertEquals(200,response.status,response.text);assertTrue(response.text.contains("event: done"));assertFalse(LAST_BODY.get().contains("INJECTED_HISTORY"));
         assertEquals(409,first.call("/api/v1/chat/stream","POST",payload).status);assertEquals(before+1,CALLS.get());
         var record=operations.one("SELECT * FROM chat_request WHERE client_request_id=?",payload.get("client_request_id"));assertEquals("complete",record.get("status"));String id=(String)record.get("id");
-        redis.opsForValue().set("lx:usage:"+id,json.writeValueAsString(Map.of("total_token",25,"search_count",2,"model","fixture","token_reported",true,"partial",false)),Duration.ofHours(1));jobs.usage();jobs.usage();assertEquals(25,((Number)operations.one("SELECT total_token FROM chat_request WHERE id=?",id).get("total_token")).intValue());
+        redis.opsForValue().set("lx:usage:"+id,json.writeValueAsString(Map.of("total_token",25,"model","fixture","token_reported",true,"partial",false)),Duration.ofHours(1));jobs.usage();jobs.usage();assertEquals(25,((Number)operations.one("SELECT total_token FROM chat_request WHERE id=?",id).get("total_token")).intValue());
+        for(String endpoint:List.of("dashboard","usage","requests")) { var data=admin.call("/api/admin/v1/"+endpoint,"GET",null);assertEquals(200,data.status,data.text);assertFalse(data.text.contains("search_count")); }
         assertEquals(200,first.call("/api/v1/conversations/"+conversation,"DELETE",null).status);assertEquals(0,operations.count("SELECT COUNT(*) FROM chat_turn WHERE conversation_id=?",conversation));assertEquals(1,operations.count("SELECT COUNT(*) FROM chat_request WHERE id=?",id));
+    }
+    @Test void callCountsArePersistedSummarizedAndValidatedWithoutInventingLegacyZeros() throws Exception {
+        Browser user=new Browser();String owner=user.register(username()),conversation=user.conversation();
+        var requests=new ArrayList<String>();
+        for(int i=0;i<3;i++) { var payload=chat(conversation,"counts"+i);assertEquals(200,user.call("/api/v1/chat/stream","POST",payload).status);requests.add((String)operations.one("SELECT id FROM chat_request WHERE client_request_id=?",payload.get("client_request_id")).get("id")); }
+        var counted=new LinkedHashMap<String,Object>(Map.of("total_token",41,"token_reported",true,"model","fixture","partial",false,"model_calls",3,"tool_calls",2,"tool_counts",Map.of("plan_transit_route",2),"tencent_api_calls",3,"tencent_api_counts",Map.of("place_search",2,"transit",1)));
+        redis.opsForValue().set("lx:usage:"+requests.get(0),json.writeValueAsString(counted),Duration.ofHours(1));jobs.usage();jobs.usage();
+        redis.opsForValue().set("lx:usage:"+requests.get(1),json.writeValueAsString(Map.of("total_token",3,"token_reported",true,"model","fixture")),Duration.ofHours(1));jobs.usage();
+        var legacy=operations.one("SELECT * FROM chat_request WHERE id=?",requests.get(1));assertNull(legacy.get("model_calls"));assertNull(legacy.get("tool_counts"));
+        var invalid=new LinkedHashMap<>(counted);invalid.put("tool_calls",5);
+        redis.opsForValue().set("lx:usage:"+requests.get(2),json.writeValueAsString(invalid),Duration.ofHours(1));jobs.usage();
+        assertEquals("pending",operations.one("SELECT usage_status FROM chat_request WHERE id=?",requests.get(2)).get("usage_status"));
+        assertTrue(redis.hasKey("lx:usage:"+requests.get(2)));
+        var response=admin.call("/api/admin/v1/requests?user_id="+owner,"GET",null);assertEquals(200,response.status,response.text);
+        var rows=(List<?>)response.data.get("items");var countedRow=rows.stream().map(item->(Map<?,?>)item).filter(item->requests.get(0).equals(item.get("id"))).findFirst().orElseThrow();
+        assertEquals(3,((Number)countedRow.get("tencent_api_calls")).intValue());assertTrue(countedRow.get("tool_counts") instanceof Map);assertTrue(countedRow.get("tencent_api_counts") instanceof Map);
+        for(String endpoint:List.of("dashboard","usage")) {
+            var statistics=admin.call("/api/admin/v1/"+endpoint+"?user_id="+owner,"GET",null);assertEquals(200,statistics.status,statistics.text);
+            var summary=(Map<?,?>)statistics.data.get("summary");assertEquals(41+3,((Number)summary.get("total_token")).intValue());assertEquals(3,((Number)summary.get("model_calls")).intValue());assertEquals(2,((Number)summary.get("tool_calls")).intValue());assertEquals(3,((Number)summary.get("tencent_api_calls")).intValue());assertEquals(1,((Number)summary.get("calls_reported_requests")).intValue());
+            assertEquals(2,((Number)((Map<?,?>)summary.get("tool_counts")).get("plan_transit_route")).intValue());
+            assertEquals(1,((Number)((Map<?,?>)summary.get("tencent_api_counts")).get("transit")).intValue());
+        }
+        redis.delete("lx:usage:"+requests.get(2));
+        try {
+            MAP_HEALTH.set("{\"enabled\":true,\"configured\":true,\"status\":\"quota_exceeded\",\"key\":\"private-secret\",\"endpoints\":{\"transit\":{\"status\":\"quota_exceeded\",\"provider_code\":121,\"http_status\":200,\"message\":\"private-secret\"}}}");
+            var health=admin.call("/api/admin/v1/services","GET",null);assertEquals(200,health.status,health.text);
+            assertEquals("quota_exceeded",((Map<?,?>)health.data.get("tencent_map")).get("status"));assertFalse(((Map<?,?>)health.data.get("agent")).containsKey("tencent_map"));assertFalse(health.text.contains("private-secret"));
+        } finally { MAP_HEALTH.set("{\"enabled\":true,\"configured\":true,\"status\":\"not_checked\"}"); }
+    }
+    @Test void toolLogsAreRecordedForAdminConversationDetailButHiddenFromOwners() throws Exception {
+        Browser user=new Browser();user.register(username());String conversation=user.conversation();
+        assertEquals(200,user.call("/api/v1/chat/stream","POST",chat(conversation,"tool-log")).status);
+        var adminDetail=admin.call("/api/admin/v1/conversations/"+conversation,"GET",null);assertEquals(200,adminDetail.status,adminDetail.text);
+        assertTrue(adminDetail.text.contains("tool_logs"));assertTrue(adminDetail.text.contains("plan_transit_route"));
+        var ownerDetail=user.call("/api/v1/conversations/"+conversation,"GET",null);assertEquals(200,ownerDetail.status,ownerDetail.text);
+        assertFalse(ownerDetail.text.contains("tool_logs"));assertFalse(ownerDetail.text.contains("plan_transit_route"));
+    }
+    @Test void removedSearchArtifactsAndRedisCountersAreCleanedWithoutLosingOtherData() throws Exception {
+        assertEquals(0,operations.count("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=? AND table_name='chat_request' AND column_name='search_count'",DATABASE));
+        Browser user=new Browser();user.register(username());String conversation=user.conversation();
+        assertEquals(200,user.call("/api/v1/chat/stream","POST",chat(conversation,"hello")).status);
+        var keep=Map.of("route",Map.of("verified",true),"input_required",Map.of("question","确认地点"));
+        var old=new LinkedHashMap<String,Object>(keep);old.put("sources",Map.of("sources",List.of(Map.of("title","retired"))));old.put("status",Map.of("stage","web_search"));
+        operations.update("UPDATE chat_turn SET artifacts=? WHERE conversation_id=?",json.writeValueAsString(old),conversation);
+        String migration;
+        try(var stream=new ClassPathResource("db/migration/V4__remove_web_search.sql").getInputStream()) { migration=new String(stream.readAllBytes(),StandardCharsets.UTF_8).replaceAll("(?m)^--.*$",""); }
+        for(String statement:migration.split(";")) if(statement.strip().startsWith("UPDATE")) operations.update(statement);
+        assertEquals(keep,operations.object(String.valueOf(operations.one("SELECT artifacts FROM chat_turn WHERE conversation_id=?",conversation).get("artifacts"))));
+
+        String key="lx:usage:retired-"+UUID.randomUUID(),unrelated="session-"+UUID.randomUUID();
+        String snapshot=json.writeValueAsString(Map.of("total_token",31,"search_count",4,"token_reported",true,"model","fixture"));
+        redis.opsForValue().set(key,snapshot,Duration.ofHours(1));redis.opsForValue().set(unrelated,"session-value",Duration.ofMinutes(5));
+        long ttl=redis.getExpire(key,TimeUnit.MILLISECONDS);
+        retiredSearchCleanup.cleanup();retiredSearchCleanup.cleanup();
+        var cleaned=operations.object(redis.opsForValue().get(key));assertFalse(cleaned.containsKey("search_count"));assertEquals(31,((Number)cleaned.get("total_token")).intValue());assertEquals("fixture",cleaned.get("model"));
+        long after=redis.getExpire(key,TimeUnit.MILLISECONDS);assertTrue(after>0 && after<=ttl && after>ttl-10000);assertEquals("session-value",redis.opsForValue().get(unrelated));
+        redis.delete(List.of(key,unrelated));
     }
     @Test void wechatQrTicketRequiresBrowserAndExplicitMiniappConfirmation() throws Exception {
         Browser site=new Browser(),other=new Browser(),mini=new Browser();site.csrf(false);other.csrf(false);String user=mini.wechat("qr"+username());
@@ -178,8 +238,53 @@ class PlatformIntegrationTest {
         var response=user.call("/api/v1/chat/stream","POST",payload);assertTrue(response.text.contains("MODEL_UNAVAILABLE"));var first=operations.one("SELECT * FROM chat_request WHERE client_request_id=?",payload.get("client_request_id"));assertEquals("failed",first.get("status"));
         payload.put("client_request_id",UUID.randomUUID().toString());assertEquals(200,user.call("/api/v1/chat/stream","POST",payload).status);assertEquals(1,operations.count("SELECT COUNT(*) FROM chat_turn WHERE conversation_id=?",conversation));assertEquals(2,operations.count("SELECT COUNT(*) FROM chat_request WHERE conversation_id=?",conversation));
         redis.opsForValue().set("lx:chat:lock:"+conversation,"another-active-request",Duration.ofSeconds(30));assertEquals(409,user.call("/api/v1/chat/stream","POST",chat(conversation,"overlap")).status);assertEquals("another-active-request",redis.opsForValue().get("lx:chat:lock:"+conversation));redis.delete("lx:chat:lock:"+conversation);
-        String id=(String)first.get("id");redis.opsForValue().set("lx:usage:"+id,json.writeValueAsString(Map.of("total_token",0,"search_count",0,"model","fixture","token_reported",false,"partial",true)),Duration.ofMinutes(1));jobs.usage();var report=operations.one("SELECT * FROM chat_request WHERE id=?",id);assertNull(report.get("total_token"));assertEquals("reported",report.get("usage_status"));
+        String id=(String)first.get("id");redis.opsForValue().set("lx:usage:"+id,json.writeValueAsString(Map.of("total_token",0,"model","fixture","token_reported",false,"partial",true)),Duration.ofMinutes(1));jobs.usage();var report=operations.one("SELECT * FROM chat_request WHERE id=?",id);assertNull(report.get("total_token"));assertEquals("reported",report.get("usage_status"));
         operations.update("UPDATE chat_request SET created_at=CURRENT_TIMESTAMP-INTERVAL 25 HOUR WHERE user_id=? AND usage_status='pending'",owner);jobs.usage();assertEquals(1,operations.count("SELECT COUNT(*) FROM chat_request WHERE user_id=? AND usage_status='unreported'",owner));
+    }
+    @Test void editableMenuHierarchyMigratesAndEnforcesAncestorState() throws Exception {
+        assertEquals("nav:system",operations.one("SELECT parent_id FROM sys_permission WHERE id='sys:role:read'").get("parent_id"));
+        assertEquals("系统概览",operations.one("SELECT name FROM sys_permission WHERE id='dashboard:view'").get("name"));
+        String suffix=UUID.randomUUID().toString().replace("-","");String root="test:root:"+suffix,nested="test:child:"+suffix;
+        var rootBody=new LinkedHashMap<String,Object>(Map.of("id",root,"name","自定义工作台","kind","directory","icon","TrendCharts","enabled",true,"sort_order",25));
+        assertEquals(200,admin.call("/api/admin/v1/permissions","POST",rootBody).status);
+        assertEquals(200,admin.call("/api/admin/v1/permissions","POST",Map.of("id",nested,"name","日志中心","kind","directory","parent_id",root,"enabled",true)).status);
+        try {
+            var invalidIcon=new LinkedHashMap<>(rootBody);invalidIcon.put("icon","https://untrusted.example/icon.svg");
+            assertEquals(400,admin.call("/api/admin/v1/permissions/"+root,"PUT",invalidIcon).status);
+            var pageBody=Map.of("name","登录与操作日志","kind","menu","component","Logs","parent_id",nested,"enabled",true);
+            assertEquals(200,admin.call("/api/admin/v1/permissions/audit:read","PUT",pageBody).status);
+            rootBody.put("parent_id",nested);
+            assertEquals(400,admin.call("/api/admin/v1/permissions/"+root,"PUT",rootBody).status);
+            assertEquals(400,admin.call("/api/admin/v1/permissions/"+root,"DELETE",null).status);
+            rootBody.put("parent_id","");
+
+            String name=username(),auditorRole=(String)operations.one("SELECT id FROM sys_role WHERE code='auditor'").get("id");
+            assertEquals(200,admin.call("/api/admin/v1/admins","POST",Map.of("username",name,"display_name","目录审计员","password",INITIAL,"enabled",true,"role_ids",List.of(auditorRole))).status);
+            Browser auditor=new Browser();auditor.csrf(true);
+            assertEquals(200,auditor.call("/api/admin/v1/auth/login","POST",Map.of("username",name,"password",INITIAL)).status);
+            assertEquals(200,auditor.call("/api/admin/v1/auth/password","POST",Map.of("old_password",INITIAL,"new_password",PASSWORD)).status);
+            auditor.csrf(true);assertEquals(200,auditor.call("/api/admin/v1/auth/login","POST",Map.of("username",name,"password",PASSWORD)).status);
+            var me=auditor.call("/api/admin/v1/auth/me","GET",null);
+            var menus=(List<?>)me.data.get("menus");
+            assertEquals("TrendCharts",menus.stream().map(item->(Map<?,?>)item).filter(item->root.equals(item.get("id"))).findFirst().orElseThrow().get("icon"));
+            rootBody.put("icon","Monitor");
+            assertEquals(200,admin.call("/api/admin/v1/permissions/"+root,"PUT",rootBody).status);
+            var updatedMenus=(List<?>)auditor.call("/api/admin/v1/auth/me","GET",null).data.get("menus");
+            assertEquals("Monitor",updatedMenus.stream().map(item->(Map<?,?>)item).filter(item->root.equals(item.get("id"))).findFirst().orElseThrow().get("icon"));
+            assertEquals("Monitor",operations.one("SELECT icon FROM sys_permission WHERE id=?",root).get("icon"));
+            for(String id:List.of(root,nested,"audit:read")) assertTrue(menus.stream().anyMatch(item->id.equals(((Map<?,?>)item).get("id"))),id);
+            assertFalse(menus.stream().anyMatch(item->"sys:role:read".equals(((Map<?,?>)item).get("id"))));
+            assertEquals(200,auditor.call("/api/admin/v1/logs","GET",null).status);
+            rootBody.put("enabled",false);assertEquals(200,admin.call("/api/admin/v1/permissions/"+root,"PUT",rootBody).status);
+            assertEquals(403,auditor.call("/api/admin/v1/logs","GET",null).status);
+            assertFalse(((List<?>)auditor.call("/api/admin/v1/auth/me","GET",null).data.get("menus")).stream().anyMatch(item->"audit:read".equals(((Map<?,?>)item).get("id"))));
+            rootBody.put("enabled",true);assertEquals(200,admin.call("/api/admin/v1/permissions/"+root,"PUT",rootBody).status);
+            assertEquals(200,auditor.call("/api/admin/v1/logs","GET",null).status);
+        } finally {
+            assertEquals(200,admin.call("/api/admin/v1/permissions/audit:read","PUT",Map.of("name","登录与操作日志","kind","menu","component","Logs","parent_id","nav:audit","enabled",true)).status);
+            assertEquals(200,admin.call("/api/admin/v1/permissions/"+nested,"DELETE",null).status);
+            assertEquals(200,admin.call("/api/admin/v1/permissions/"+root,"DELETE",null).status);
+        }
     }
     @Test void serviceStatusReportsStorageMismatchAndRecoversWhenDestinationsMatch() throws Exception {
         try {

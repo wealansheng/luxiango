@@ -10,6 +10,7 @@ public class PermissionEntity {
     private String kind;
     private String route;
     private String component;
+    private String icon;
     private String parentId;
     private Integer sortOrder;
     private Boolean enabled;
@@ -24,6 +25,8 @@ public class PermissionEntity {
     public void setRoute(String value) { this.route=value; }
     public String getComponent() { return component; }
     public void setComponent(String value) { this.component=value; }
+    public String getIcon() { return icon; }
+    public void setIcon(String value) { this.icon=value; }
     public String getParentId() { return parentId; }
     public void setParentId(String value) { this.parentId=value; }
     public Integer getSortOrder() { return sortOrder; }

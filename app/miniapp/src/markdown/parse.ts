@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import type { Token } from 'markdown-it';
-import { safeSourceUrl } from '../api/sources';
+import { safePublicUrl } from '../api/safe-url';
 
 export type RichNode = RichElement | { type: 'text'; text: string };
 export interface RichElement {
@@ -80,7 +80,7 @@ export function parseMarkdown(source: string): MarkdownDocument {
         const node = element(token.type === 'link_open' ? 'span' : token.tag);
         if (token.type === 'link_open') {
           const href = token.attrGet('href');
-          if (safeSourceUrl(href)) {
+          if (safePublicUrl(href)) {
             // Native rich-text does not dispatch inline link taps on every platform.
             // Keep the label readable; actual actions are rendered below as native buttons.
             targets.set(node, href);

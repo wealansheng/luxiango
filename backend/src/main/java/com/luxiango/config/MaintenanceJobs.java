@@ -1,6 +1,7 @@
 package com.luxiango.config;
 import com.luxiango.mapper.*;
 import com.luxiango.service.Sessions;
+import com.luxiango.common.CallUsage;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import java.util.*;
@@ -15,9 +16,9 @@ public class MaintenanceJobs {
             try {
                 var report=mapper.object(value);boolean reported=Db.flag(report.get("token_reported"));
                 Long tokens=reported && report.get("total_token") instanceof Number n?n.longValue():null;
-                int searches=((Number)report.get("search_count")).intValue();String model=String.valueOf(report.getOrDefault("model",""));
-                if(tokens!=null && tokens<0 || searches<0 || model.length()>120) continue;
-                mapper.usage(id,tokens,searches,model,reported,Db.flag(report.get("partial")));sessions.redis().delete("lx:usage:"+id);
+                String model=String.valueOf(report.getOrDefault("model",""));
+                if(tokens!=null && tokens<0 || model.length()>120) continue;
+                mapper.usage(id,tokens,model,reported,Db.flag(report.get("partial")),CallUsage.from(report));sessions.redis().delete("lx:usage:"+id);
             } catch(IllegalArgumentException|ClassCastException ignored) { /* Invalid internal reports never become fabricated usage. */ }
         }
         mapper.expireUsage();

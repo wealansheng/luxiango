@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { parseMarkdown } from '../markdown/parse';
-import { safeSourceUrl } from '../api/sources';
+import { safePublicUrl } from '../api/safe-url';
 
 const props = defineProps<{ content: string }>();
 const document = computed(() => parseMarkdown(props.content));
 function openLink(href: string) {
-  if (!safeSourceUrl(href)) return;
+  if (!safePublicUrl(href)) return;
   // #ifdef H5
   window.open(href, '_blank', 'noopener,noreferrer');
   // #endif

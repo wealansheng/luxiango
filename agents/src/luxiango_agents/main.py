@@ -17,12 +17,14 @@ from .graph import ChatGraph
 from .graph.human import InputRequired
 from .models import create_model
 from .providers.chelaile import ChelaileProvider
-from .providers.web import BochaSearchProvider
 from .providers.tencent import TencentMapProvider
+from .graph.review import RouteReplyReviewer
 from .schemas import ChatRequest
 from .tools import create_tools
+from .tool_log import current_tool_log_sink
 from .usage import UsageMiddleware
 from .usage_reporter import RedisUsageReporter
+from .logging_setup import configure_logging
 
 logger = logging.getLogger("luxiango.agents")
 
@@ -62,39 +64,38 @@ async def while_connected(stream, request):
         await asyncio.gather(monitor, *([pending] if pending is not None else []), return_exceptions=True)
 
 
-def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
-    # 支持注入配置和图，离线测试可替换外部能力而不触发真实模型或搜索调用。
+def create_app(settings: Settings | None = None, graph=None, reporter=None) -> FastAPI:
+    configure_logging()
+    # 支持注入配置、图和用量回传器，离线测试可替换外部能力而不触发真实模型或搜索调用。
     settings = settings or Settings()
     semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
-    reporter = RedisUsageReporter(settings)
+    reporter = reporter or RedisUsageReporter(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # 客户端随应用生命周期复用连接池，退出时统一关闭；交通与搜索使用独立鉴权头。
+        # 客户端随应用生命周期复用连接池，退出时统一关闭；交通与地图使用独立鉴权。
         headers = {}
         if settings.chelaile_api_key.get_secret_value():
             headers["X-API-Key"] = settings.chelaile_api_key.get_secret_value()
         async with AsyncExitStack() as stack:
             client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.chelaile_base_url, headers=headers,
                                      timeout=settings.provider_timeout_seconds))
-            web_provider = None
             map_provider = None
             if settings.tencent_map_enabled and settings.tencent_map_key.get_secret_value():
                 map_client = await stack.enter_async_context(httpx.AsyncClient(base_url="https://apis.map.qq.com",
                     timeout=settings.tencent_map_timeout_seconds))
                 map_provider = TencentMapProvider(map_client, settings.tencent_map_key.get_secret_value())
-            if settings.web_search_enabled and settings.bocha_api_key.get_secret_value():
-                web_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.bocha_base_url,
-                    headers={"Authorization": "Bearer " + settings.bocha_api_key.get_secret_value()},
-                    timeout=settings.web_search_timeout_seconds))
-                web_provider = BochaSearchProvider(web_client)
+            app.state.tencent_map = map_provider
             app.state.graph = graph
             if graph is None and settings.ready:
                 model = create_model(settings)
                 app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client), map_provider,
-                    settings.tencent_map_budget_seconds), settings, web_provider)
+                    settings.tencent_map_budget_seconds), settings,
+                    reply_reviewer=RouteReplyReviewer(create_model(settings)))
             yield
-            await reporter.close()
+            close = getattr(reporter, "close", None)
+            if close is not None:
+                await close()
 
     app = FastAPI(title="Luxiango Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(UsageMiddleware, reporter=reporter, model_name=settings.model_name)
@@ -106,18 +107,20 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
     @app.get("/health/ready")
     async def ready():
         # 只暴露开关和密钥是否存在，不输出密钥，也不通过付费请求探测上游。
-        search = {"enabled": settings.web_search_enabled, "configured": bool(settings.bocha_api_key.get_secret_value())}
         maps = {"enabled": settings.tencent_map_enabled, "configured": bool(settings.tencent_map_key.get_secret_value())}
+        provider = getattr(app.state, "tencent_map", None)
+        maps.update(provider.health() if provider is not None else {
+            "status": "disabled" if not maps["enabled"] else "not_configured" if not maps["configured"] else "not_checked"})
         if maps["enabled"] and not maps["configured"]:
             return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps,
                 "code": "NOT_READY", "message": "地图查询尚未配置，请完善服务端配置。"})
-        if settings.web_search_enabled and not search["configured"]:
-            return JSONResponse(status_code=503, content={"status": "not_ready", "web_search": search,
-                "code": "NOT_READY", "message": "联网搜索已启用，请配置博查服务端密钥。"})
         if not settings.agent_api_token.get_secret_value() or not getattr(app.state, "graph", None):
-            return failure(503, "NOT_READY", "请配置内部凭据及模型服务。")
+            # 服务未完全就绪时仍需回传腾讯地图状态，后端服务状态页才能显示真实配置与最近调用结果。
+            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps,
+                "model_configured": bool(settings.model_api_key.get_secret_value()),
+                "code": "NOT_READY", "message": "请配置内部凭据及模型服务。"})
         return {"status": "ok", "model_configured": bool(settings.model_api_key.get_secret_value()),
-                "web_search": search, "tencent_map": maps, "usage_reporting": await reporter.health()}
+                "tencent_map": maps, "usage_reporting": await reporter.health()}
 
     @app.post("/internal/v1/chat/stream")
     async def chat(request: Request):
@@ -159,6 +162,14 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                 released = True
 
         async def generate():
+            # 工具日志先进入请求内收集器，再随 SSE 发给后端写入会话记录；不打印控制台。
+            tool_logs = []
+            tool_log_token = current_tool_log_sink.set(tool_logs.append)
+
+            def drain_tool_logs():
+                while tool_logs:
+                    yield event("tool_log", tool_logs.pop(0))
+
             try:
                 emitted = False
                 async with asyncio.timeout(settings.request_timeout_seconds):
@@ -166,6 +177,8 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                     async with aclosing(active_graph.stream(payload)) as stream:
                         async with aclosing(while_connected(stream, request)) as connected:
                             async for delta in connected:
+                                for chunk in drain_tool_logs():
+                                    yield chunk
                                 if isinstance(delta, BusinessEvent):
                                     yield event(delta.name, delta.data)
                                 elif isinstance(delta, InputRequired):
@@ -179,19 +192,28 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                                     yield event("answer_delta", {"content": delta})
                 if await request.is_disconnected():
                     return
+                for chunk in drain_tool_logs():
+                    yield chunk
                 if not emitted:
                     raise ChatError("MODEL_UNAVAILABLE", "模型未返回有效文本，请重试。")
                 yield event("done", {})
             except ChatError as exc:
                 # SSE 已开始后通过业务事件报错；done 和 error 只会发送其中一个。
+                for chunk in drain_tool_logs():
+                    yield chunk
                 yield event("error", {"code": exc.code, "message": exc.message})
             except TimeoutError:
+                for chunk in drain_tool_logs():
+                    yield chunk
                 yield event("error", {"code": "TIMEOUT", "message": "本轮回复超时，请稍后重试。"})
             except Exception:
                 # 不把原始模型异常写入响应或常规日志，以免暴露上游地址、提示词和凭据。
                 logger.warning("chat_failed code=MODEL_UNAVAILABLE")
+                for chunk in drain_tool_logs():
+                    yield chunk
                 yield event("error", {"code": "MODEL_UNAVAILABLE", "message": "模型服务暂时不可用，请稍后重试。"})
             finally:
+                current_tool_log_sink.reset(tool_log_token)
                 await release()
 
         return StreamingResponse(generate(), media_type="text/event-stream",

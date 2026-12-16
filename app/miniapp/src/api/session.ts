@@ -1,4 +1,4 @@
-import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, Source, StreamHandle } from '../types/chat';
+import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, StreamHandle } from '../types/chat';
 import { cardFor, humanSummary, submittedValues, validateValues } from './human';
 import { uuid } from './ids';
 import type { ConversationDetail } from './conversations';
@@ -14,7 +14,6 @@ export interface Turn {
   humanSubmission?: HumanSubmission;
   stage: string;
   clientMessageId?: string;
-  sources: Source[];
   route?: RouteData;
 }
 
@@ -62,7 +61,7 @@ export class ChatSession {
       { role: 'assistant' as const, content: turn.assistant },
     ]);
     const turn: Turn = { id: ++this.sequence, user: text.trim(), assistant: '', status: 'streaming', error: '', history,
-      resumeToken: this.pendingResumeToken, humanSubmission: submission, stage: '', sources: [] };
+      resumeToken: this.pendingResumeToken, humanSubmission: submission, stage: '' };
     this.turns.push(turn);
     this.run(turn.id);
     return true;
@@ -87,7 +86,7 @@ export class ChatSession {
     this.reset(); this.conversationId = detail.conversation.id;
     this.turns = detail.turns.map((saved, index) => ({ id: index + 1, clientMessageId: saved.client_message_id, user: saved.user_text, assistant: saved.assistant_text,
       status: ['complete','waiting_input'].includes(saved.status) ? 'complete' : 'failed', error: saved.error_message || (saved.status === 'streaming' ? '这条回复仍在执行，请稍后刷新。' : ''), history: [], stage: '',
-      sources: saved.artifacts.sources?.sources || [], route: saved.artifacts.route }));
+      route: saved.artifacts.route }));
     this.sequence = this.turns.length;
     if ('resume_token' in detail.pending_input && detail.pending_input.resume_token) {
       this.humanInput = detail.pending_input as HumanRequest; this.pendingResumeToken = this.humanInput.resume_token; this.waitingFields = [...this.humanInput.fields];
@@ -116,7 +115,6 @@ export class ChatSession {
     turn.error = '';
     turn.status = 'streaming';
     turn.stage = '';
-    turn.sources = [];
     turn.route = undefined;
     this.busy = true;
     this.activeId = id;
@@ -147,7 +145,6 @@ export class ChatSession {
           if (this.activeId !== id || this.generation !== generation) return;
           if (event.type === 'answer_delta') turn.assistant += event.content;
           else if (event.type === 'status') turn.stage = event.message;
-          else if (event.type === 'sources') turn.sources = event.sources;
           else if (event.type === 'route') turn.route = event.route;
           else if (event.type === 'input_required') {
             this.pendingResumeToken = event.resume_token;

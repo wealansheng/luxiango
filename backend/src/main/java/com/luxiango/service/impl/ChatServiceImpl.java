@@ -177,7 +177,7 @@ public class ChatServiceImpl implements ChatService {
                     boolean valid = data != null && data.isObject() && switch (frame.event()) {
                         case "answer_delta" -> data.has("content") && data.get("content").isString();
                         case "input_required" -> validInputRequired(data);
-                        case "status", "sources", "route" -> true; // 具体载荷在下方进行限额校验并重建。
+                        case "status", "route", "tool_log" -> true; // 具体载荷在下方进行限额校验并重建。
                         case "done" -> data.isEmpty();
                         case "error" -> data.has("code") && data.get("code").isString()
                                 && data.has("message") && data.get("message").isString();
@@ -186,8 +186,7 @@ public class ChatServiceImpl implements ChatService {
                     if (!valid) throw new IllegalArgumentException();
                     // 只重建对外字段，不泄露内部线程、原始工具结果或新增的私有载荷。
                     if (frame.event().equals("answer_delta")) emit(response, "answer_delta", Map.of("content", data.get("content").asString()));
-                    else if (frame.event().equals("status")) emit(response, "status", SearchEventContracts.status(data));
-                    else if (frame.event().equals("sources")) emit(response, "sources", SearchEventContracts.sources(data));
+                    else if (frame.event().equals("status")) emit(response, "status", ChatStatusContract.status(data));
                     else if (frame.event().equals("route")) emit(response, "route", RouteEventContracts.route(data));
                     else if (frame.event().equals("input_required")) {
                         var output = new java.util.LinkedHashMap<String, Object>();
@@ -195,6 +194,11 @@ public class ChatServiceImpl implements ChatService {
                         output.put("resume_token", data.get("resume_token").asString());
                         if (data.has("card")) output.put("card", HumanInputContracts.publicCard(data.get("card")));
                         emit(response, "input_required", output);
+                    }
+                    else if (frame.event().equals("tool_log")) {
+                        // 工具日志只进入管理后台的会话记录，不转发给公开聊天流。
+                        recordToolLog(ToolLogContracts.toolLog(data));
+                        continue;
                     }
                     else if (frame.event().equals("done")) { emit(response, "done", Map.of()); return; }
                     else { emit(response, "error", Map.of("code", data.get("code").asString(), "message", data.get("message").asString())); return; }
@@ -229,6 +233,21 @@ public class ChatServiceImpl implements ChatService {
         write(response, json.writeValueAsString(Map.of("code", code, "message", message)));
     }
 
+    @SuppressWarnings("unchecked")
+    private void recordToolLog(Map<String,Object> log) {
+        var current=state.get();
+        if(current==null) return;
+        List<Map<String,Object>> logs;
+        if(current.artifacts.get("tool_logs") instanceof List<?> existing) logs=(List<Map<String,Object>>)existing;
+        else { logs=new ArrayList<>();current.artifacts.put("tool_logs",logs); }
+        if(logs.size()>=50) return;
+        logs.add(log);
+        if(System.nanoTime()-current.lastSaved>Duration.ofSeconds(1).toNanos()) {
+            records.progress(current.turn,current.request,current.text.toString(),current.artifacts);
+            current.lastSaved=System.nanoTime();
+        }
+    }
+
     private void emit(HttpServletResponse response, String event, Map<String, ?> data) throws IOException {
         var current=state.get();
         if(current!=null) {
@@ -239,7 +258,7 @@ public class ChatServiceImpl implements ChatService {
                     current.text.append(delta);
                     if(current.firstToken==null) current.firstToken=(System.nanoTime()-current.started)/1_000_000;
                 }
-                case "route","sources","status" -> current.artifacts.put(event,data);
+                case "route","status" -> current.artifacts.put(event,data);
                 case "input_required" -> {
                     var publicInput=new LinkedHashMap<>(data);publicInput.remove("resume_token");current.artifacts.put("input_required",publicInput);
                     records.savePending(current.conversation,current.user,new LinkedHashMap<>(data));

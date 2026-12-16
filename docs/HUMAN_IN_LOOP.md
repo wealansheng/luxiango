@@ -2,6 +2,8 @@
 
 是否需要用户补充、选择或确认，由 Agent 根据任务和完整上下文决定。服务端没有固定的起终点、日期、路线偏好或展示选项表单，也不在工具缺参数时自动触发 HITL。
 
+Agent 不得假定用户所在城市，也不能因地点名称、常见默认或历史习惯猜测城市。城市、起点、终点、同名地点或地址确认等继续任务必需的信息缺失时，必须调用 `request_human_input` 用卡片追问，不能用普通文本提问或自行补默认值。城市字段使用 `text` 让用户直接输入城市名，不把城市做成固定选项；其他能从真实工具结果中枚举候选的信息（如同名地点、地址、路线偏好）优先使用 `single_select` / `multi_select`；确实无法枚举时使用 `text` 并给出清晰的 placeholder 和示例。城市等未确认字段不设置默认值。
+
 ## 结构化输出与执行流程
 
 采用 LangChain 工具调用形式的结构化输出：`request_human_input` 的参数由 Pydantic `HumanInputRequest` 提供 JSON Schema，与交通、搜索工具一起交给模型。模型需要交互时选择该工具，信息足够时直接查询或回答。不是从自然语言问句中用正则推测表单，也不要求客户端解析模型散文。
@@ -32,7 +34,7 @@ flowchart TD
     "submit_label": "提交",
     "cancel_label": "取消",
     "fields": [
-      {"key":"budget_1","label":"预算","type":"text","required":true,"max_length":100,"default":"","placeholder":"例如每天 200 元"},
+      {"key":"budget_1","label":"预算","type":"single_select","required":true,"default":"","options":[{"value":"low","label":"经济"},{"value":"medium","label":"适中"},{"value":"high","label":"充足"}]},
       {"key":"pace","label":"节奏","type":"single_select","required":true,"default":"relaxed","options":[{"value":"relaxed","label":"轻松"},{"value":"full","label":"紧凑"}]},
       {"key":"interests","label":"兴趣","type":"multi_select","required":false,"default":[],"options":[{"value":"history","label":"历史"},{"value":"food","label":"美食"}]}
     ]
@@ -41,6 +43,8 @@ flowchart TD
 ```
 
 上例只是模型输出示例，不是内置模板。字段、标签、必填要求、默认值及选项都按本次需要生成。可以只问一个集合地点，也可以不发卡片；不固定要求预算、偏好或日期。
+
+缺少用户城市时，Agent 用 `request_human_input` 的 `text` 字段让用户输入城市名（例如 placeholder “请输入城市，例如上海”），提交后再用 `list_cities` 或规划工具核对真实支持城市；不得默认城市，也不要把城市做成固定选项。同名地点或地址存在多个真实候选时，优先用 `single_select` 让用户选择，选项值和标签来自工具返回的真实候选。
 
 ## 通用协议与校验
 
@@ -58,7 +62,7 @@ flowchart TD
 
 同批出现人机交互和业务调用时，先暂停，其他业务调用不执行；恢复后用未执行说明补齐工具消息配对，让 Agent 重新决定。取消不再调用模型或外部服务。凭据一次性、默认十五分钟过期；表单校验失败不消费凭据，可修正重交。
 
-预算以每次发送或有效的人机补充为一轮：`MAX_TOOL_CALLS=4` 只统计实际执行的业务工具，人机确认、被跳过及参数校验未通过的调用不扣此额度；`MAX_PLANNING_STEPS=12` 单独限制模型在一次请求内的连续规划和格式修正。用户补充后刷新业务、规划与搜索的本轮预算，防止正常的多次确认积累触发限额。真实查询循环仍返回 `TOOL_LIMIT`，异常规划循环返回 `PLANNING_LIMIT`；上下文、超时和暂停容量限制继续生效。
+预算以每次发送或有效的人机补充为一轮：`MAX_TOOL_CALLS=4` 只统计实际执行的业务工具，人机确认、被跳过及参数校验未通过的调用不扣此额度；`MAX_PLANNING_STEPS=12` 单独限制模型在一次请求内的连续规划和格式修正。用户补充后刷新业务与规划的本轮预算并清空已核验地点记录，防止正常的多次确认积累触发限额。真实查询循环仍返回 `TOOL_LIMIT`，异常规划循环返回 `PLANNING_LIMIT`；上下文、超时和暂停容量限制继续生效。
 
 ## 验证与运行
 
@@ -66,4 +70,4 @@ flowchart TD
 
 本次调整不自动启动或重启开发服务。运行中的 Agent 若有旧检查点，重启后需重新发起未完成确认；前后端字段协议需配套更新。`scripts/e2e.py` 的本地模型夹具也按显式结构化决策输出卡片；需要时由开发者主动运行该跨服务脚本。
 
-已直接调用当前配置的真实模型，验证它能通过新 Schema 自主输出预算单选和兴趣多选卡片；此验证未启动 HTTP 服务，未调用交通或博查。
+已直接调用当前配置的真实模型，验证它能通过新 Schema 自主输出预算单选和兴趣多选卡片；此验证未启动 HTTP 服务，未调用交通或地图服务。

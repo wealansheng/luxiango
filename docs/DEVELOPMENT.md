@@ -24,29 +24,27 @@ Agent 单轮总时长默认 120 秒，后端 125 秒，小程序请求 140 秒�
 
 确认卡片由 Agent 自主通过 `request_human_input` 结构化输出，位于聊天输入框上方；每步只展示一项，支持进度、返回、下一步、取消和提交。字段、选项和条件项按需求生成，不固定追加偏好或日期。服务端仅校验通用契约与已保存卡片；提交值保持字符串/数组类型交还模型，Agent 重新决定下一步。`HITL_VALIDATION` 保留凭据供修正；格式错误在 `MAX_PLANNING_STEPS` 内修正，不消耗 `MAX_TOOL_CALLS`。详见 [自主人机交互](HUMAN_IN_LOOP.md)。
 
-## 控制台用量统计
+## 用量与工具日志
 
-Agent 的 `UsageMiddleware` 只统计 `POST /internal/v1/chat/stream`，覆盖完整 SSE 生命周期。在正常完成、等待人机确认、异常或断线后输出一次 JSON 到标准输出，健康检查不输出：
+Agent 的 `UsageMiddleware` 只统计 `POST /internal/v1/chat/stream`，覆盖完整 SSE 生命周期。在正常完成、等待人机确认、异常或断线后生成一次用量快照，通过 Redis 回传后端，**不再向控制台输出**。快照示例：
 
 ```json
-{"total_token": 1234, "search_count": 2}
+{"total_token": 1234, "model_calls": 3, "tool_calls": 2, "tool_counts": {"plan_transit_route": 1, "request_human_input": 1}, "tencent_api_calls": 3, "tencent_api_counts": {"place_search": 2, "transit": 1}}
 ```
 
-`total_token` 为本次请求所有模型调用的供应商已报告 token 总和，包括理解、规划、工具选择和最终回答的输入与输出；回调按模型运行 ID 去重。客户端已请求流式用量数据，不按文本长度估算；供应商未报告或断线前尚未回传的用量无法统计，不代表没有计费。
+`total_token` 为本次请求所有模型调用的供应商已报告 token 总和，包括理解、规划、工具选择、回复检查和最终回答的输入与输出；回调按模型运行 ID 去重。客户端已请求流式用量数据，不按文本长度估算；供应商未报告或断线前尚未回传的用量无法统计，不代表没有计费。
 
-`search_count` 按实际发起的搜索调用计数，改写及失败/超时请求均计入；禁用搜索、预算拒绝、人机确认和车来了交通查询不计入。每次发送或恢复是独立统计，并发请求通过上下文隔离，不跨轮累计。
+`model_calls` 按模型运行 ID 去重计数。`tool_counts` 只统计实际执行的工具（含失败和取消），`request_human_input` 发起确认时计入一次；参数校验失败、被跳过或达到上限未执行的调用不计入，`tool_calls` 为各工具次数之和。`tencent_api_counts` 按实际发起的腾讯地图 WebService 请求计数（`place_search` 地点解析、`transit` 公交换乘，含失败与取消），`tencent_api_calls` 为其总和。每次发送或恢复是独立统计，并发请求通过上下文隔离，不跨轮累计。
 
-统计不进入 SSE，也不输出对话、密钥或原始模型响应。当前只打印控制台，不写数据库或返回给前端。修改后由开发者在自己的终端重启 Agent 加载。
+每次工具调用还会生成内部 `tool_log` 业务事件，记录工具名、参数、结果摘要、状态（成功 / 失败 / 参数无效 / 已跳过）、错误码、耗时和开始时间；参数与结果各限制为 4000 字符，不记录密钥或原始上游错误。后端校验后写入当前轮次的 `artifacts.tool_logs`，**不转发到公开 SSE**，仅管理后台会话详情在 `chat:content:read` 权限下展示；普通用户的会话详情不返回该字段。用量快照同样通过 Redis 供后端每五秒幂等写入请求记录，管理端“系统概览 / 用量统计 / 请求记录调用明细”展示模型、工具与腾讯地图 API 调用次数，“服务状态”展示腾讯地图最近调用状态。修改后由开发者在自己的终端重启 Agent 加载。
 
 ## 本地启动与测试
 
-可选联网搜索使用博查 Web Search。默认关闭；启用时在 Agent 环境设置 `WEB_SEARCH_ENABLED=true` 和 `BOCHA_API_KEY`，重启后通过 `/health/ready` 查看 `web_search` 配置状态，探测不消耗额度。默认单次八秒、累计二十秒、每轮两次、每次最多五条；模型和搜索密钥仅保存在 Agent。架构、SSE 新事件、来源展示及失败处理见 [联网搜索方案](WEB_SEARCH.md)。部署模板也包含这些默认值。
-
-可选地图兜底设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY`，默认单次八秒、地图分支总计二十秒。密钥只在 Agent 服务端，健康检查显示 `tencent_map` 是否配置且不发起查询。微信使用原生目的地查看与复制路线链接，H5 打开地图 HTTPS 路线页面，不使用服务端 Key 初始化前端 SDK。地图结构化请求不计入 `search_count`；完整配置和新 `route` 事件见 [腾讯地图接入](TENCENT_MAP.md)。
+可选地图兜底设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY`，默认单次八秒、地图分支总计二十秒。密钥只在 Agent 服务端，健康检查显示 `tencent_map` 的启用、配置与最近调用状态且不发起查询。微信使用原生目的地查看与复制路线链接，H5 打开地图 HTTPS 路线页面，不使用服务端 Key 初始化前端 SDK。地图实际请求次数计入 `tencent_api_counts`，完整配置和新 `route` 事件见 [腾讯地图接入](TENCENT_MAP.md)。
 
 Windows 启动入口见 [README](../README.md)。`scripts/dev.ps1` 只对当前进程加载所选服务目录的 `.env`。后端通过 Spring Boot 配置导入读取当前工作目录的 `.env` 和仓库根目录启动时的 `backend/.env`，后者优先；后端文件使用不带引号的 `KEY=value`（Java properties 格式），进程环境变量可覆盖文件配置。直接执行 Node 命令不会自动读取 `.env`；Agent 的 Settings 从其工作目录读取 `.env`，也支持进程环境变量覆盖。修改配置后重启对应进程。
 
-`scripts/dev.ps1 backend` 使用独立开发包 `backend/target/dev/luxiango-backend-0.1.0.jar`，在包缺失、无效或 `src/main`、`pom.xml` 更新时先执行 `mvn -Dbackend.build.directory=target/dev -DskipTests package`，构建失败不会启动旧包。独立目录避免覆盖仍被普通 JAR 启动进程占用的文件；常规 `mvn package` 和部署仍使用默认 `target`。新增 SSE 事件必须配套更新后端和前端；仅运行 `mvn test` 不会更新可执行 JAR。格式校验失败时后端控制台记录 `agent_stream_invalid`、事件名、请求 ID 和异常类型，不记录聊天内容或原始帧。
+`scripts/dev.ps1 backend` 使用独立开发包 `backend/target/dev/luxiango-backend-0.1.0.jar`，在包缺失、无效或 `src/main`、`pom.xml` 更新时先执行 `mvn -Dbackend.build.directory=target/dev -DskipTests package`，构建失败不会启动旧包。独立目录避免覆盖仍被普通 JAR 启动进程占用的文件；常规 `mvn package` 和部署仍使用默认 `target`。新增 SSE 事件必须配套更新后端和前端；`tool_log` 为 Agent 与后端之间的内部事件，由后端写入会话记录而不转发给公开聊天流；仅运行 `mvn test` 不会更新可执行 JAR。格式校验失败时后端控制台记录 `agent_stream_invalid`、事件名、请求 ID 和异常类型，不记录聊天内容或原始帧。
 
 启动脚本保持纯 ASCII，兼容 Windows PowerShell 5.1 的本地编码解析；避免无 BOM 的中文注释导致下一行赋值被吞掉。`scripts/tests/dev.test.ps1` 检查 UTF-8/CP936 解析及完整启动流程，模拟 Java/Maven 验证正常包、过期包和不完整包，不启动服务；该检查已纳入 `scripts/check.ps1`。
 
@@ -92,12 +90,12 @@ PM2 配置不会自动加载 `.env`。必要时设置 `PYTHON_BIN`、`JAVA_BIN` 
 
 ## 当前验证与限制
 
-- 已验证前后端及交通运行包的自动测试、H5/微信小程序构建，以及真实车来了城市、搜索和路线规划接口；自动回归使用本地模型及博查协议替身。另已验证一次真实博查查询和一次真实模型 + 博查联合查询，覆盖官方入口、流式来源及引用编号。
+- 已验证前后端及交通运行包的自动测试、H5/微信小程序构建，以及真实车来了城市、搜索和路线规划接口；自动回归使用本地模型协议替身。真实腾讯地图接口及微信真机仍需使用自己的有效配置验收。
 - 模型凭据和微信 AppID 需按运行环境配置；未完成微信开发者工具及真机验收，需要检查实际模型的工具调用兼容性、小程序分块请求和 HTTPS 域名。
 - 交通运行包已做兼容依赖更新，`npm audit --omit=dev` 仍报告 Zod 3 的一项高危告警，修复需要跨大版本验证。uni-app 官方精确依赖组合也存在传递依赖审计告警，未强制替换其编译器锁定依赖。当前工程用于开发联调，正式部署前需在兼容升级后重新完成审计与构建验证。
-- 未实施账号体系、数据库、多实例共享状态或重启后的任务恢复；人机确认只在同一 Agent 进程内恢复。实时到站、未来时刻和跨城等问题可在启用搜索后提供网页参考，不能视为精确规划或实时查询。真实博查及模型联调需要各自有效凭据，离线夹具验收不代表真实检索质量或微信真机验收。
+- 实时到站、未来时刻和跨城等问题无法核实，不能视为精确规划或实时查询。模型、腾讯地图及微信真机验收需要各自有效凭据和设备，离线夹具验收不代表真实检索质量或微信真机验收。
 
 
 ## 管理后台与持久化更新
 
-账号、会话和请求明细现已保存到 MySQL，短期登录态、互斥锁和用量快照使用 Redis。新增 MyBatis-Plus 分层后端、中文管理端、两端登录与历史、个人小程序跳板扫码登录。前文“仅页面内存”“无账号数据库”“用量只打印控制台”“Nginx 仅公开聊天”的描述属于接入前状态；当前配置、接口及验收以 [管理后台说明](ADMIN.md) 为准。Agent 检查点仍为单进程内存，重启后的待确认任务仍不能恢复。
+账号、会话和请求明细现已保存到 MySQL，短期登录态、互斥锁和用量快照使用 Redis。新增 MyBatis-Plus 分层后端、中文管理端、两端登录与历史、个人小程序跳板扫码登录。前文“仅页面内存”“无账号数据库”“Nginx 仅公开聊天”的描述属于接入前状态；当前配置、接口及验收以 [管理后台说明](ADMIN.md) 为准。用量与工具日志不再输出到控制台，工具日志保存在会话轮次的 `artifacts.tool_logs` 中。Agent 检查点仍为单进程内存，重启后的待确认任务仍不能恢复。

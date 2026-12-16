@@ -18,7 +18,6 @@ from luxiango_agents.schemas import ChatRequest
 
 
 def settings(**overrides):
-    overrides.setdefault("web_search_enabled", False)
     return Settings(_env_file=None, agent_api_token="test-secret", model_api_key="", **overrides)
 
 
@@ -49,7 +48,9 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(client.post("/internal/v1/chat/stream", json={}).status_code, 401)
         with TestClient(create_app(settings())) as client:
             self.assertEqual(client.get("/health/live").status_code, 200)
-            self.assertEqual(client.get("/health/ready").status_code, 503)
+            response = client.get("/health/ready")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["tencent_map"]["status"], "disabled")
             self.assertEqual(self.post(client).status_code, 503)
 
     def test_history_and_terminal_event(self):
@@ -119,6 +120,10 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 class PlannerModel(FakeListChatModel):
     def bind_tools(self, tools, **kwargs):
+        if kwargs.get("tool_choice") == "GeneralReplyDecision":
+            return FakeMessagesListChatModel(responses=[AIMessage(content="", tool_calls=[{
+                "name": "GeneralReplyDecision", "id": "review", "args": {"approved": True,
+                "requires_route_evidence": False, "reason": "fixture approved"}}])])
         return self
 
 

@@ -63,21 +63,8 @@ class ChatIntegrationTest {
                             {"key":"preference","type":"single_select","label":"偏好","required":true,"default":"recommended","options":[{"value":"recommended","label":"推荐","private":"secret"}]},
                             {"key":"display_options","type":"multi_select","label":"展示","required":false,"default":[],"options":[{"value":"walking","label":"步行"}]}]}
                             """.replace("\n", "");
-                    String events = request.contains("search-events") ? """
-                            event: status
-                            data: {"stage":"web_search","message":"正在联网查询","private":"secret"}
-
-                            event: sources
-                            data: {"sources":[{"id":"1","title":"地铁公告","url":"https://www.shmetro.com/notice","site_name":"www.shmetro.com","retrieved_at":"2026-12-15T10:00:00+08:00","summary":"private","private":"secret"}]}
-
-                            event: answer_delta
-                            data: {"content":"联网检索参考 [1]"}
-
-                            event: done
-                            data: {}
-
-                            """
-                            : request.contains("bad-source") ? "event: sources\ndata: {\"sources\":[{\"id\":\"1\",\"title\":\"x\",\"url\":\"javascript:alert(1)\",\"site_name\":\"x\",\"retrieved_at\":\"2026-12-15T10:00:00+08:00\"}]}\n\n"
+                    String events = request.contains("answer-status") ? "event: status\ndata: {\"stage\":\"answer\",\"message\":\"正在整理回复\",\"private\":\"secret\"}\n\nevent: done\ndata: {}\n\n"
+                            : request.contains("unsupported-event") ? "event: sources\ndata: {}\n\n"
                             : request.contains("date-card") ? "event: input_required\ndata: {\"question\":\"日期\",\"fields\":[\"travel_date\"],\"resume_token\":\"" + "a".repeat(43) + "\"}\n\nevent: done\ndata: {}\n\n"
                             : request.contains("human-card") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"card\":" + card + "}\n\nevent: done\ndata: {}\n\n"
@@ -85,6 +72,8 @@ class ChatIntegrationTest {
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"thread_id\":\"private\"}\n\n"
                             + "event: done\ndata: {}\n\n"
                             : request.contains("malformed") ? "event: internal\ndata: {}\n\n"
+                            : request.contains("tool-log") ? "event: tool_log\ndata: {\"name\":\"plan_transit_route\",\"args\":\"{}\",\"status\":\"ok\",\"result\":\"ok\",\"error_code\":\"\",\"duration_ms\":12,\"started_at\":\"2026-01-01T00:00:00Z\"}\n\n"
+                            + "event: answer_delta\ndata: {\"content\":\"完成\"}\n\nevent: done\ndata: {}\n\n"
                             : "event: answer_delta\r\ndata: {\"content\":\"上海🚍\",\"internal\":\"private\"}\r\n\r\n"
                             + (request.contains("disconnect") ? "" : "event: done\ndata: {}\n\n");
                     for (byte value : events.getBytes(StandardCharsets.UTF_8)) {
@@ -194,18 +183,16 @@ class ChatIntegrationTest {
         assertEquals(before, CALLS.get());
     }
 
-    @Test void forwardsPublicSearchEventsAndRejectsUnsafeSourceUrls() throws Exception {
-        var response = post("{\"messages\":[],\"message\":\"search-events\"}");
+    @Test void forwardsAnswerStatusAndRejectsUnsupportedEvents() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"answer-status\"}");
         assertTrue(response.body().contains("event: status"));
-        assertTrue(response.body().contains("event: sources"));
-        assertTrue(response.body().contains("联网检索参考 [1]"));
+        assertTrue(response.body().contains("正在整理回复"));
         assertTrue(response.body().contains("event: done"));
-        assertFalse(response.body().contains("summary"));
         assertFalse(response.body().contains("private"));
         assertFalse(response.body().contains("secret"));
-        var bad = post("{\"messages\":[],\"message\":\"bad-source\"}");
+        var bad = post("{\"messages\":[],\"message\":\"unsupported-event\"}");
         assertTrue(bad.body().contains("INVALID_STREAM"));
-        assertFalse(bad.body().contains("javascript:"));
+        assertFalse(bad.body().contains("event: sources"));
         assertFalse(bad.body().contains("event: done"));
     }
 
@@ -213,5 +200,22 @@ class ChatIntegrationTest {
         var response = post("{\"messages\":[],\"message\":\"date-card\"}");
         assertTrue(response.body().contains("travel_date"));
         assertFalse(response.body().contains("event: error"));
+    }
+
+    @Test void recordsToolLogsForConversationRecordsWithoutForwardingToClients() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"tool-log\"}");
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("event: done"));
+        assertFalse(response.body().contains("tool_log"));
+        assertFalse(response.body().contains("plan_transit_route"));
+        var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(records).finish(anyString(), anyString(), anyString(), captor.capture(), anyString(), anyString(), anyString(), anyLong(), any(), anyString());
+        var logs = (List<?>) captor.getValue().get("tool_logs");
+        assertEquals(1, logs.size());
+        var log = (Map<?, ?>) logs.get(0);
+        assertEquals("plan_transit_route", log.get("name"));
+        assertEquals("ok", log.get("status"));
+        assertEquals("ok", log.get("result"));
+        assertEquals(12L, log.get("duration_ms"));
     }
 }

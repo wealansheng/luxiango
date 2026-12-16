@@ -50,6 +50,7 @@ class UsageReportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(reporter.reports), 1)
             self.assertEqual(reporter.reports[0][1]["token_reported"], reported)
             self.assertFalse(reporter.reports[0][1]["partial"])
+            self.assertNotIn("search_count", reporter.reports[0][1])
 
     async def test_untrusted_requests_cannot_overwrite_an_internal_usage_snapshot(self):
         reporter = Reporter()

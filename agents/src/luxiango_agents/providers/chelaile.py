@@ -28,7 +28,7 @@ class ChelaileProvider:
                     raise ValueError("invalid provider response")
                 return result
         except (httpx.HTTPError, ValueError, UnicodeError) as exc:
-            # 用稳定业务错误隐藏网络和解析细节，是否联网兜底由图节点决定。
+            # 用稳定业务错误隐藏网络和解析细节，地图兜底由规划组合层决定。
             raise ChatError("TRANSIT_UNAVAILABLE", "交通服务暂时不可用，请稍后重试。") from exc
 
     async def list_cities(self, name: str = "") -> dict[str, Any]:
@@ -112,7 +112,7 @@ class ChelaileProvider:
             return {**end, "city": matches[0]["cityName"]}
         start, end = start["place"], end["place"]
         if start["lat"] == end["lat"] and start["lng"] == end["lng"]:
-            # 同一地点是正常结果，无需请求路线接口或触发网页兜底。
+            # 同一地点是正常结果，无需请求路线接口。
             return {"status": "same_place", "message": "起终点是同一地点，不需要乘坐公共交通。",
                     "origin": start, "destination": end, "plans": []}
         route = await self._get("/v1/transit/plan", {

@@ -89,7 +89,7 @@ public class AccountsImpl implements Accounts, ApplicationRunner {
         if(identity.realm().equals("admin")) {
             var permissions=rbac.permissions(identity.id()); boolean superAdmin=rbac.isSuper(identity.id());
             value.put("permissions",permissions); value.put("super_admin",superAdmin);
-            value.put("menus",rbac.menus().stream().filter(row->superAdmin || permissions.contains(row.get("id"))).toList());
+            value.put("menus",rbac.menus(permissions,superAdmin));
         } else value.put("providers",db.providers(identity.id()));
         return value;
     }

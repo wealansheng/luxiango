@@ -3,11 +3,13 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import UTC, datetime
 
 import httpx
 
 from ..errors import ChatError
+from ..usage import record_tencent_api
 from .routing import normalized, number, resolve_place, text
 
 
@@ -20,6 +22,7 @@ class QuerySecretFilter(logging.Filter):
 
 
 logging.getLogger("httpx").addFilter(QuerySecretFilter())
+logger = logging.getLogger("luxiango.maps")
 
 POLICIES = {"recommended": "RECOMMEND", "fewer_transfers": "LEAST_TRANSFER",
             "less_walking": "LEAST_WALKING", "fastest": "LEAST_TIME"}
@@ -28,10 +31,40 @@ POLICIES = {"recommended": "RECOMMEND", "fewer_transfers": "LEAST_TRANSFER",
 class TencentMapProvider:
     def __init__(self, client: httpx.AsyncClient, key: str):
         self.client, self._key = client, key
+        self._observations = {}
+
+    def _observe(self, operation, status, *, provider_code=None, http_status=None):
+        value = {"status": status, "checked_at": datetime.now(UTC).isoformat()}
+        if type(provider_code) is int:
+            value["provider_code"] = provider_code
+        if type(http_status) is int:
+            value["http_status"] = http_status
+        self._observations[operation] = (time.monotonic(), value)
+
+    def health(self) -> dict:
+        # A cached observation never consumes API quota or exposes a request URL/key.
+        now = time.monotonic()
+        endpoints = {}
+        for operation in ("place_search", "transit"):
+            observation = self._observations.get(operation)
+            # 超过 15 分钟的旧结果不再展示状态码或时间，避免把过期状态误读为近期调用。
+            endpoints[operation] = (dict(observation[1]) if observation and now - observation[0] <= 900
+                                    else {"status": "not_checked"})
+        statuses = {item["status"] for item in endpoints.values()}
+        status = next((candidate for candidate in ("quota_exceeded", "unavailable", "not_checked") if candidate in statuses), "ok")
+        result = {"status": status, "endpoints": endpoints}
+        checked = [item["checked_at"] for item in endpoints.values() if "checked_at" in item]
+        if checked:
+            result["checked_at"] = max(checked)
+        return result
 
     async def _get(self, path: str, params: dict) -> dict:
+        operation = "place_search" if path == "/ws/place/v1/search" else "transit"
+        record_tencent_api(operation)
+        http_status = None
         try:
             async with self.client.stream("GET", path, params={**params, "key": self._key, "output": "json"}) as response:
+                http_status = response.status_code
                 response.raise_for_status()
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -39,10 +72,21 @@ class TencentMapProvider:
                     if len(body) > 1024 * 1024:
                         raise ValueError("Response too large")
             data = json.loads(body)
+            code = data.get("status") if isinstance(data, dict) else None
+            logger.info("tencent_request operation=%s status=%s", path, code if type(code) is int else "invalid")
+            if code == 121:
+                self._observe(operation, "quota_exceeded", provider_code=code, http_status=http_status)
+                logger.warning("tencent_quota_exceeded operation=%s code=121", path)
+                raise ChatError("MAP_QUOTA_EXCEEDED", "地图服务今日调用额度已用尽，暂时无法规划路线。请稍后重试。")
             if not isinstance(data, dict) or type(data.get("status")) is not int or data["status"] != 0:
+                self._observe(operation, "unavailable", provider_code=code, http_status=http_status)
                 raise ValueError("Invalid map response")
+            self._observe(operation, "ok", provider_code=code, http_status=http_status)
             return data
         except (httpx.HTTPError, ValueError) as exc:
+            # Preserve provider errors already recorded above, including the numeric diagnostic code.
+            if not isinstance(exc, ValueError) or "code" not in locals() or type(code) is not int:
+                self._observe(operation, "unavailable", http_status=http_status)
             # 不复制供应商响应、URL 或鉴权错误文本到公开异常。
             raise ChatError("MAP_UNAVAILABLE", "暂时无法完成地图查询，请稍后重试。") from exc
 

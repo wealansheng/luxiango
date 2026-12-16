@@ -18,7 +18,7 @@ public class SystemMapper extends Db {
     private static final Map<String,String> TABLES=Map.of("admins","sys_admin","roles","sys_role","permissions","sys_permission","users","app_user","dictionaries","sys_dictionary","items","sys_dictionary_item");
     private static final Map<String,Set<String>> COLUMNS=Map.of(
         "admins",Set.of("username","display_name","password_hash","enabled","must_change_password"),
-        "roles",Set.of("name","code","enabled"),"permissions",Set.of("name","kind","route","component","parent_id","sort_order","enabled"),
+        "roles",Set.of("name","code","enabled"),"permissions",Set.of("name","kind","route","component","icon","parent_id","sort_order","enabled"),
         "users",Set.of("display_name","enabled","password_hash","must_change_password"),"dictionaries",Set.of("code","name"),
         "items",Set.of("dictionary_id","label","value","enabled","sort_order"));
     private final AdminEntityMapper admins;private final RoleEntityMapper roles;private final PermissionEntityMapper permissions;private final AppUserEntityMapper users;private final DictionaryEntityMapper dictionaries;private final DictionaryItemEntityMapper items;
@@ -34,7 +34,7 @@ public class SystemMapper extends Db {
         var result=switch(resource) {
             case "admins"->pageEntities(admins,Wrappers.<AdminEntity>lambdaQuery().and(w->w.like(AdminEntity::getDisplayName,q).or().like(AdminEntity::getUsername,q).or().eq(AdminEntity::getId,q)).orderByDesc(AdminEntity::getCreatedAt),page,size);
             case "roles"->pageEntities(roles,Wrappers.<RoleEntity>lambdaQuery().and(w->w.like(RoleEntity::getName,q).or().eq(RoleEntity::getId,q)).orderByDesc(RoleEntity::getCreatedAt),page,size);
-            case "permissions"->pageEntities(permissions,Wrappers.<PermissionEntity>lambdaQuery().and(w->w.like(PermissionEntity::getName,q).or().eq(PermissionEntity::getId,q)).orderByAsc(PermissionEntity::getSortOrder),page,size);
+            case "permissions"->pageEntities(permissions,Wrappers.<PermissionEntity>lambdaQuery().and(w->w.like(PermissionEntity::getName,q).or().eq(PermissionEntity::getId,q)).orderByAsc(PermissionEntity::getSortOrder,PermissionEntity::getId),page,size);
             case "users"->pageEntities(users,Wrappers.<AppUserEntity>lambdaQuery().isNull(AppUserEntity::getMergedInto).and(w->w.like(AppUserEntity::getDisplayName,q).or().like(AppUserEntity::getUsername,q).or().eq(AppUserEntity::getId,q)).orderByDesc(AppUserEntity::getCreatedAt),page,size);
             case "dictionaries"->pageEntities(dictionaries,Wrappers.<DictionaryEntity>lambdaQuery().and(w->w.like(DictionaryEntity::getName,q).or().eq(DictionaryEntity::getId,q)).orderByDesc(DictionaryEntity::getCreatedAt),page,size);
             case "items"->pageEntities(items,Wrappers.<DictionaryItemEntity>lambdaQuery().eq(DictionaryItemEntity::getDictionaryId,dictionary).and(w->w.like(DictionaryItemEntity::getLabel,q).or().eq(DictionaryItemEntity::getId,q)).orderByAsc(DictionaryItemEntity::getSortOrder),page,size);

@@ -37,18 +37,8 @@ class Settings(BaseSettings):
     human_input_ttl_seconds: float = Field(900, gt=0)
     request_timeout_seconds: float = Field(120, gt=0)
     provider_timeout_seconds: float = Field(20, gt=0)
-    # 环境变量和 .env 中的开关优先于此处默认值；搜索累计预算、单次和整轮超时独立限制。
-    web_search_enabled: bool = True
-    bocha_api_key: SecretStr = SecretStr("")
-    bocha_base_url: str = "https://api.bocha.cn"
-    web_search_timeout_seconds: float = Field(8, gt=0, le=30)
-    web_search_budget_seconds: float = Field(20, gt=0, le=60)
-    web_search_max_calls: int = Field(2, ge=1, le=2)
-    web_search_max_results: int = Field(5, ge=1, le=5)
-
     @property
     def ready(self) -> bool:
-        # 搜索关闭时不强制配置博查；就绪检查只验证配置，不消耗模型或搜索额度。
+        # 就绪检查只验证配置，不发起付费请求。
         return bool(self.agent_api_token.get_secret_value() and self.model_api_key.get_secret_value()
-                    and (not self.web_search_enabled or self.bocha_api_key.get_secret_value())
                     and (not self.tencent_map_enabled or self.tencent_map_key.get_secret_value()))

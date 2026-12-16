@@ -24,7 +24,10 @@ public class ConversationServiceImpl implements ConversationService {
         var conversation=admin?mapper.adminGet(id):mapper.owned(id,Access.current().id(),false);
         var turns=mapper.turns(id);
         for(var turn:turns) {
-            turn.put("artifacts",mapper.object(String.valueOf(turn.get("artifacts"))));
+            var artifacts=mapper.object(String.valueOf(turn.get("artifacts")));
+            // 工具调用日志只在管理后台按权限展示，不暴露给普通用户会话接口。
+            if(!admin) artifacts.remove("tool_logs");
+            turn.put("artifacts",artifacts);
             if(turn.get("human_submission")!=null) turn.put("human_submission",mapper.object(String.valueOf(turn.get("human_submission"))));
         }
         Map<String,Object> pending=Map.of();

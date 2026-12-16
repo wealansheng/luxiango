@@ -17,7 +17,6 @@ public class ChatExecutionEntity {
     private Long firstTokenMs;
     private String usageStatus;
     private Long totalToken;
-    private Integer searchCount;
     private String model;
     private Boolean tokenReported;
     private Boolean usagePartial;
@@ -47,8 +46,6 @@ public class ChatExecutionEntity {
     public void setUsageStatus(String value) { this.usageStatus=value; }
     public Long getTotalToken() { return totalToken; }
     public void setTotalToken(Long value) { this.totalToken=value; }
-    public Integer getSearchCount() { return searchCount; }
-    public void setSearchCount(Integer value) { this.searchCount=value; }
     public String getModel() { return model; }
     public void setModel(String value) { this.model=value; }
     public Boolean getTokenReported() { return tokenReported; }

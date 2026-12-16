@@ -190,7 +190,7 @@ class HumanApiTests(unittest.TestCase):
         import httpx
         provider_client = httpx.AsyncClient(base_url="http://transit", transport=httpx.MockTransport(fixture.handler))
         graph = ChatGraph(model, create_tools(ChelaileProvider(provider_client)), Settings(_env_file=None))
-        app = create_app(Settings(_env_file=None, agent_api_token="secret", max_concurrent_requests=1, web_search_enabled=False), graph)
+        app = create_app(Settings(_env_file=None, agent_api_token="secret", max_concurrent_requests=1), graph)
         with TestClient(app) as client:
             headers = {"Authorization": "Bearer secret"}
             response = client.post("/internal/v1/chat/stream", headers=headers, json={"messages": [], "message": "上海去虹桥火车站"})

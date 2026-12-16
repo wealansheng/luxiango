@@ -1,4 +1,4 @@
-export interface Menu { id: string; name: string; route: string; component: string; sort_order: number }
+export interface Menu { id: string; name: string; route: string; component: string; sort_order: number; kind?: 'directory' | 'menu' | 'button'; parent_id?: string; icon?: string; enabled?: boolean | number }
 export interface User { id: string; username: string; display_name: string; must_change_password: boolean; permissions: string[]; super_admin: boolean; menus: Menu[] }
 export interface Page<T = Record<string, any>> { items: T[]; total: number; page: number; size: number }
 export class ApiError extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }

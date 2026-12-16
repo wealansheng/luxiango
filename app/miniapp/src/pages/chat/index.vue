@@ -4,7 +4,6 @@ import { onLoad, onHide, onUnload, onShow } from '@dcloudio/uni-app';
 import { ChatSession } from '../../api/session';
 import { openChatStream } from '../../platform/stream';
 import HumanInputCard from '../../components/HumanInputCard.vue';
-import SourceReferences from '../../components/SourceReferences.vue';
 import RouteCard from '../../components/RouteCard.vue';
 import MarkdownContent from '../../components/MarkdownContent.vue';
 import { cardFor } from '../../api/human';
@@ -47,7 +46,7 @@ onShow(async () => {
   try { await restoreAccount(); if (session.conversationId && !session.busy) session.restore(await getConversation(session.conversationId)); }
   catch (error) { pageError.value = (error as Error).message; }
 });
-watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.sources.length}${!!turn.route}`).join(''), session.humanInput?.resume_token], async () => {
+watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${!!turn.route}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
   await nextTick();
   bottom.value = 'chat-bottom';
@@ -89,7 +88,6 @@ onUnload(() => session.dispose());
             <view class="assistant-label"><image class="assistant-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" /> 路享 Go</view>
             <MarkdownContent v-if="turn.assistant" :content="turn.assistant" />
             <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
-            <SourceReferences v-if="turn.sources.length" :sources="turn.sources" />
             <RouteCard v-if="turn.route" :route="turn.route" />
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>

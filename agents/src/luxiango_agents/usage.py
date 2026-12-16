@@ -1,5 +1,4 @@
-"""聊天请求级用量中间件：聚合模型 token 和实际联网搜索次数，仅在控制台输出。"""
-import json
+"""聊天请求级用量中间件：聚合模型 token、模型调用次数、工具执行次数与腾讯地图 API 请求次数，回传后端，不在控制台输出。"""
 import asyncio
 import re
 from contextvars import ContextVar
@@ -14,10 +13,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 @dataclass
 class RequestUsage:
     total_token: int = 0
-    search_count: int = 0
+    model_calls: int = 0
+    tool_counts: dict[str, int] = field(default_factory=dict)
+    tencent_api_counts: dict[str, int] = field(default_factory=dict)
     token_reported: bool = False
     missing_token_runs: set[str] = field(default_factory=set, repr=False)
     _runs: dict[str, int] = field(default_factory=dict, repr=False)
+    _model_runs: set[str] = field(default_factory=set, repr=False)
+    _tool_runs: set[str] = field(default_factory=set, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False)
 
     def add_tokens(self, run_id, total: int) -> None:
@@ -30,17 +33,46 @@ class RequestUsage:
             self.total_token += max(0, total - previous)
             self._runs[key] = max(previous, total)
 
-    def add_search(self) -> None:
+    def add_model(self, run_id) -> None:
         with self._lock:
-            self.search_count += 1
+            key = str(run_id)
+            if key not in self._model_runs:
+                self._model_runs.add(key)
+                self.model_calls += 1
 
-    def snapshot(self) -> dict[str, int]:
+    def add_tool(self, name: str, run_id) -> None:
         with self._lock:
-            return {"total_token": self.total_token, "search_count": self.search_count}
+            key = str(run_id)
+            if key not in self._tool_runs:
+                self._tool_runs.add(key)
+                self.tool_counts[name] = self.tool_counts.get(name, 0) + 1
+
+    def add_tencent_api(self, operation: str) -> None:
+        with self._lock:
+            self.tencent_api_counts[operation] = self.tencent_api_counts.get(operation, 0) + 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"total_token": self.total_token, "model_calls": self.model_calls,
+                    "tool_calls": sum(self.tool_counts.values()), "tool_counts": dict(self.tool_counts),
+                    "tencent_api_calls": sum(self.tencent_api_counts.values()),
+                    "tencent_api_counts": dict(self.tencent_api_counts)}
 
 
 # 可变统计对象随异步任务上下文传播；不同请求拥有不同对象，不能使用进程级累计计数。
 current_usage: ContextVar[RequestUsage | None] = ContextVar("request_usage", default=None)
+
+
+def record_tool(name: str, run_id) -> None:
+    usage = current_usage.get()
+    if usage is not None:
+        usage.add_tool(name, run_id)
+
+
+def record_tencent_api(operation: str) -> None:
+    usage = current_usage.get()
+    if usage is not None:
+        usage.add_tencent_api(operation)
 
 
 def _tokens(value) -> int | None:
@@ -79,12 +111,18 @@ class TokenUsageCallback(AsyncCallbackHandler):
     async def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs) -> None:
         usage = current_usage.get()
         if usage is not None:
+            usage.add_model(run_id)
             usage.missing_token_runs.add(str(run_id))
 
     async def on_llm_start(self, serialized, prompts, *, run_id, **kwargs) -> None:
         usage = current_usage.get()
         if usage is not None:
+            usage.add_model(run_id)
             usage.missing_token_runs.add(str(run_id))
+
+    async def on_tool_start(self, serialized, input_str, *, run_id, **kwargs) -> None:
+        name = (serialized or {}).get("name") or kwargs.get("name") or "unknown"
+        record_tool(str(name)[:80], run_id)
 
     async def on_llm_end(self, response: LLMResult, *, run_id, **kwargs) -> None:
         usage = current_usage.get()
@@ -101,12 +139,6 @@ class TokenUsageCallback(AsyncCallbackHandler):
 
 
 token_usage_callback = TokenUsageCallback()
-
-
-def record_search() -> None:
-    usage = current_usage.get()
-    if usage is not None:
-        usage.add_search()
 
 
 class UsageMiddleware:
@@ -133,7 +165,6 @@ class UsageMiddleware:
             await self.app(scope, receive, tracked_send)
         finally:
             current_usage.reset(context)
-            print(json.dumps(usage.snapshot()), flush=True)
             headers = dict(scope.get("headers", []))
             request_id = headers.get(b"x-request-id", b"").decode("ascii", errors="ignore")
             if self.reporter is not None and scope.get("luxiango_usage_authorized") and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id):

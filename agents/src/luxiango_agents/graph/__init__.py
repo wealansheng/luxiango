@@ -1,11 +1,10 @@
-import asyncio
 import json
 import logging
-import time
 from typing import Annotated, TypedDict
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import InMemorySaver
@@ -18,14 +17,14 @@ from ..events import BusinessEvent
 from ..route_event import public_route
 from ..prompts import ANSWER_PROMPT, SYSTEM_PROMPT
 from ..schemas import ChatRequest
-from ..tools import TravelSearchInput
-from ..usage import record_search, token_usage_callback
+from ..tool_log import ToolLog, publish
+from ..usage import record_tool, token_usage_callback
 from ..human_schema import HumanInputRequest
-from ..providers.web import WebSearchProvider
-from .search import capability_hint, evidence_selection, fallback_request, resolve_date
+from .routing import route_intent, route_key
+from .review import RouteReplyReviewer, feasible_route, safe_route_reply
 from .human import InputRequired, PendingInputs, submission_summary, validate_submission
 
-logger = logging.getLogger("luxiango.search")
+logger = logging.getLogger("luxiango.routing")
 
 
 # 每个线程只保存通用交互与执行状态，不保存固定的城市、起终点或偏好表单。
@@ -36,19 +35,22 @@ class State(TypedDict):
     next_step: str
     pending_input: dict | None
     unanswered_calls: list[dict]
-    web_requests: list[dict]
-    evidence: list[dict]
-    search_calls: int
-    search_seconds: float
-    has_traffic_facts: bool
-    search_failure: str
+    route_requested: bool
+    route_result: dict | None
+    route_notice: str
+    map_attempts: list[str]
+    draft_reply: str
+    reviewed_reply: str
+    review_attempts: int
 
 
 class ChatGraph:
     # Agent 通过结构化工具调用自主决定是否追问；图仅验证协议并执行暂停或业务调用。
-    def __init__(self, model, tools: list, settings: Settings, web_provider: WebSearchProvider | None = None):
+    def __init__(self, model, tools: list, settings: Settings,
+                 *, reply_reviewer=None):
         planner = model.bind_tools(tools)
         tool_map = {tool.name: tool for tool in tools}
+        reply_reviewer = reply_reviewer or RouteReplyReviewer(model)
 
         async def plan(state: State):
             steps = state.get("planning_steps", 0)
@@ -56,11 +58,9 @@ class ChatGraph:
                 raise ChatError("PLANNING_LIMIT", "Agent 连续规划未能完成，请重新发送需求。")
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
-            hint = capability_hint(latest) if isinstance(latest, str) else None
-            if hint:
-                messages = [*messages, SystemMessage(content=f"能力提示：{hint} 类信息优先联网参考。是否还需要用户补充或确认，由你根据全部上下文决定；需要时调用 request_human_input。")]
             result = await planner.ainvoke(messages)
             return {"messages": [result], "planning_steps": steps + 1,
+                    "route_requested": state["route_requested"] or isinstance(latest, str) and route_intent(latest),
                     "next_step": "gate" if result.tool_calls else "answer"}
 
         async def gate(state: State):
@@ -74,12 +74,19 @@ class ChatGraph:
                     pending["tool_call_id"] = asks[0]["id"]
                 except (ValidationError, ValueError):
                     # 格式错误交给 Agent 在预算内修正，绝不退回预置业务表单。
+                    message = "人机交互结构无效：只发起一个 request_human_input，使用支持的控件、唯一字段和有效选项，条件项只能依赖前面的单选。其他调用未执行。"
+                    for call in calls:
+                        name = str(call.get("name", "unknown"))
+                        status = "invalid_arguments" if name == "request_human_input" else "skipped"
+                        publish(ToolLog(name, call.get("args")).event(status, result={"status": status, "message": message}))
                     results = [ToolMessage(tool_call_id=call["id"], content=json.dumps({
-                        "status": "invalid_arguments", "message": "人机交互结构无效：只发起一个 request_human_input，使用支持的控件、唯一字段和有效选项，条件项只能依赖前面的单选。其他调用未执行。"}, ensure_ascii=False)) for call in calls]
+                        "status": "invalid_arguments", "message": message}, ensure_ascii=False)) for call in calls]
                     return {"messages": results, "next_step": "plan"}
                 # 同批的业务调用全部延后，不能在用户确认之前产生外部副作用。
+                record_tool("request_human_input", "human:" + asks[0]["id"])
+                publish(ToolLog("request_human_input", asks[0]["args"]).event("ok", result={"status": "waiting_for_user"}))
                 return {"pending_input": pending, "unanswered_calls": calls,
-                        "web_requests": [], "next_step": "human_input"}
+                        "next_step": "human_input"}
             return {"next_step": "tools"}
 
         async def human_input(state: State):
@@ -106,144 +113,146 @@ class ChatGraph:
             # 用户回复后重新由 Agent 决定下一步，可以继续追问、调用任意业务工具或直接回答。
             # 用户提供新信息即开始新一轮执行；不能把此前的确认、查询和修正次数持续累计。
             return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "plan",
-                    "tool_calls": 0, "planning_steps": 0, "search_calls": 0, "search_seconds": 0}
+                    "tool_calls": 0, "planning_steps": 0,
+                    "route_requested": state["route_requested"], "route_result": None, "map_attempts": [],
+                    "route_notice": "",
+                    "draft_reply": "", "reviewed_reply": "", "review_attempts": 0}
 
         async def execute_tools(state: State):
             calls = state["messages"][-1].tool_calls
             results = []
             route_finished = False
             needs_planning = False
-            web_requests = list(state["web_requests"])
-            has_facts = state["has_traffic_facts"]
             count = state["tool_calls"]
+            route_requested, route_result = state["route_requested"], state["route_result"]
+            route_notice = state["route_notice"]
+            map_attempts = list(state["map_attempts"])
             for call in calls:
-                if route_finished and (needs_planning or call["name"] != "search_travel"):
-                    results.append(ToolMessage(content='{"status":"skipped","message":"先处理已有规划结果，再决定是否需要其他查询。"}', tool_call_id=call["id"]))
+                name = str(call.get("name", "unknown"))
+                if route_finished:
+                    message = "先处理已有规划结果，再决定是否需要其他查询。"
+                    results.append(ToolMessage(content=json.dumps({"status": "skipped", "message": message}, ensure_ascii=False), tool_call_id=call["id"]))
+                    publish(ToolLog(name, call.get("args")).event("skipped", result={"status": "skipped", "message": message}))
                     continue
-                selected = tool_map.get(call["name"])
+                selected = tool_map.get(name)
                 if selected is None:
-                    raise ChatError("INVALID_TOOL_CALL", "无法执行该查询，请换一种描述。")
+                    message = "无法执行该查询，请换一种描述。"
+                    publish(ToolLog(name, call.get("args")).event("error", result={"status": "unavailable", "message": message}, error_code="INVALID_TOOL_CALL"))
+                    raise ChatError("INVALID_TOOL_CALL", message)
                 args = call["args"]
+                log = ToolLog(name, args)
+                logged = False
                 try:
                     # 先校验再扣额度：未执行、被跳过或缺参数的调用不消耗业务查询次数。
                     if hasattr(selected.args_schema, "model_validate"):
                         args = selected.args_schema.model_validate(args).model_dump()
+                    log = ToolLog(name, args)
+                    if name in {"plan_transit_route", "plan_map_route"} and route_key(args) in map_attempts:
+                        message = "相同地点已经核验，请依据已有结果回答或请求用户补充，不再重复查询。"
+                        value = {"status": "already_attempted", "message": message}
+                        publish(log.event("skipped", result=value))
+                        results.append(ToolMessage(tool_call_id=call["id"], content=json.dumps(value, ensure_ascii=False)))
+                        route_finished = True
+                        continue
                     if count >= settings.max_tool_calls:
-                        raise ChatError("TOOL_LIMIT", "本轮业务查询次数已达上限，请缩小查询范围后重试。")
+                        message = "本轮业务查询次数已达上限，请缩小查询范围后重试。"
+                        publish(log.event("error", result={"status": "unavailable", "message": message}, error_code="TOOL_LIMIT"))
+                        raise ChatError("TOOL_LIMIT", message)
                     count += 1
-                    if call["name"] == "search_travel":
-                        args = TravelSearchInput.model_validate(args).model_dump()
-                        args["travel_date"] = resolve_date(args["travel_date"])
-                        value = {"status": "search_required"}
-                        web_requests.append({**args, "reason": "unsupported" if args["topic"] in {
-                            "intercity", "future_route", "schedule", "fare", "disruption"} else "travel_information"})
-                    else:
-                        value = await selected.ainvoke(args)
+                    value = await selected.ainvoke(args)
                 except ValidationError as exc:
                     # 这里只返回工具参数问题；是否转成人机交互及追问内容仍由 Agent 决定。
                     value = {"status": "invalid_arguments", "fields": [".".join(map(str, error["loc"])) for error in exc.errors()],
                              "message": "工具参数不完整或无效。请结合已有上下文修正；确需用户确认时调用 request_human_input。"}
+                    publish(log.event("invalid_arguments", result=value))
+                    logged = True
                 except ChatError as exc:
                     if exc.code == "INVALID_TOOL_CALL":
                         value = {"status": "invalid_arguments", "message": exc.message}
-                    elif exc.code == "TRANSIT_UNAVAILABLE" and settings.web_search_enabled:
-                        value = {"status": "unavailable", "message": exc.message}
+                        publish(log.event("invalid_arguments", result=value, error_code=exc.code))
+                    elif exc.code in {"TRANSIT_UNAVAILABLE", "MAP_UNAVAILABLE", "MAP_QUOTA_EXCEEDED"}:
+                        value = {"status": "unavailable", "error_code": exc.code, "message": exc.message}
+                        publish(log.event("error", result=value, error_code=exc.code))
                     else:
+                        publish(log.event("error", result={"status": "error", "message": exc.message}, error_code=exc.code))
                         raise
+                    logged = True
+                except TimeoutError:
+                    if name != "plan_map_route":
+                        publish(log.event("error", result={"status": "error", "message": "工具执行超时。"}, error_code="TIMEOUT"))
+                        raise
+                    value = {"status": "unavailable", "message": "暂时无法核实当前可用的出行路线。"}
+                    publish(log.event("error", result=value, error_code="MAP_TIMEOUT"))
+                    logged = True
                 if not isinstance(value, dict):
                     value = {"status": "ok", "content": value}
-                if (value.get("status") in {"no_coverage", "empty", "no_routes", "unavailable"}
-                        or value.get("reason") == "place_not_found" or value.get("supplemental_search")):
-                    web_requests.append(fallback_request(call, args, value))
-                if call["name"] == "plan_transit_route":
-                    route = public_route(value)
-                    if route is not None:
-                        from langgraph.config import get_stream_writer
-                        get_stream_writer()(BusinessEvent("route", route))
-                if call["name"] != "search_travel" and (value.get("status") in {"ok", "same_place"}
-                        or any(value.get(key) for key in ("cities", "lines", "stations", "pois", "plans"))):
-                    has_facts = True
+                if name in {"plan_transit_route", "plan_map_route"}:
+                    route_requested = True
+                    if name == "plan_map_route" or "primary_status" in value or "map_fallback" in value:
+                        key = route_key(args)
+                        if key not in map_attempts:
+                            map_attempts.append(key)
+                    route_result = feasible_route(value)
+                    route_notice = ("起点和终点是同一地点，无需乘坐公共交通。" if value.get("status") == "same_place" else value.get("message", "") if value.get("error_code") in {"MAP_QUOTA_EXCEEDED", "MAP_UNAVAILABLE", "MAP_TIMEOUT"} else "")
+                    if route_result is not None:
+                        value = route_result
+                    if value.get("status") == "ok" and route_result is None:
+                        value = {**value, "status": "no_routes", "plans": [],
+                                 "message": "暂未查到当前可用的完整路线，不能将停运或信息不完整的方案作为推荐。"}
+                if not logged:
+                    error_code = value.get("error_code") if isinstance(value.get("error_code"), str) else ""
+                    status = ("invalid_arguments" if value.get("status") == "invalid_arguments"
+                              else "error" if value.get("status") == "unavailable" or error_code else "ok")
+                    publish(log.event(status, result=value, error_code=error_code))
                 results.append(ToolMessage(content=json.dumps(value, ensure_ascii=False), tool_call_id=call["id"]))
-                route_finished = route_finished or call["name"] == "plan_transit_route"
+                route_finished = route_finished or name in {"plan_transit_route", "plan_map_route"}
                 if value.get("status") == "invalid_arguments" or value.get("status") == "needs_clarification" and value.get("reason") != "place_not_found":
                     needs_planning = True
-            return {"messages": results, "tool_calls": count, "web_requests": web_requests, "has_traffic_facts": has_facts,
-                    "next_step": "plan" if needs_planning else "web_search" if web_requests else "answer" if route_finished else "plan"}
+            return {"messages": results, "tool_calls": count, "route_requested": route_requested, "route_result": route_result, "map_attempts": map_attempts,
+                    "route_notice": route_notice,
+                    "next_step": "plan" if needs_planning else "answer" if route_finished else "plan"}
 
-        async def web_search(state: State):
-            # 搜索关闭时明确告知，不调用搜索 API 或让模型伪造检索结果。
-            if not settings.web_search_enabled or web_provider is None:
-                return {"search_failure": "联网搜索尚未启用；不能核实相关网页信息。", "web_requests": []}
-            from langgraph.config import get_stream_writer
-            writer = get_stream_writer()
-            writer(BusinessEvent("status", {"stage": "web_search", "message": "正在联网查询"}))
-            items = list(state["evidence"])
-            calls, spent = state["search_calls"], state["search_seconds"]
-            failure = ""
-            for request in state["web_requests"]:
-                started = time.monotonic()
-                error_code = ""
-                request_started_calls = calls
-                request_items = []
-                try:
-                    query = " ".join(dict.fromkeys(str(request.get(key, "")).strip() for key in
-                        ("city", "origin", "destination", "travel_date", "query") if request.get(key)))[:600]
-                    freshness = "oneWeek" if request["topic"] == "disruption" else "noLimit"
-                    for attempt in range(2):
-                        # 同时扣除本轮累计次数和时间；空结果时第二次改写检索词。
-                        remaining = settings.web_search_budget_seconds - spent - (time.monotonic() - started)
-                        if calls >= settings.web_search_max_calls or remaining <= 0:
-                            failure = "本轮联网查询预算已用尽，部分信息未核实。"
-                            break
-                        calls += 1
-                        async with asyncio.timeout(min(settings.web_search_timeout_seconds, remaining)):
-                            # 只在实际发起搜索时计数，不把交通查询、禁用搜索或预算拒绝算作联网次数。
-                            record_search()
-                            found = await web_provider.search(query if attempt == 0 else query + " 出行信息",
-                                freshness=freshness, count=settings.web_search_max_results)
-                        eligible = evidence_selection(found, request, settings.web_search_max_results)
-                        items.extend(eligible)
-                        request_items.extend(eligible)
-                        selected = evidence_selection(request_items, {"topic": "other"}, settings.web_search_max_results)
-                        if selected:
-                            break
-                except (ChatError, TimeoutError) as exc:
-                    error_code = exc.code if isinstance(exc, ChatError) else "WEB_SEARCH_TIMEOUT"
-                    failure = "补充联网查询失败，未核实的信息不能作为已确认事实。"
-                    # 已有交通事实或证据时保留它们；完全没有依据时返回可读搜索错误。
-                    if not state["has_traffic_facts"] and not items:
-                        raise ChatError(error_code, "联网搜索暂时不可用，请稍后重试。") from exc
-                finally:
-                    elapsed = time.monotonic() - started
-                    spent += elapsed
-                    logger.info("web_search provider=bocha reason=%s elapsed_ms=%d calls=%d evidence=%d code=%s",
-                                request["reason"], int(elapsed * 1000), calls - request_started_calls, len(items), error_code or "ok")
-            # 汇总整轮证据后统一编号，避免不同查询都从 [1] 开始而产生引用冲突。
-            evidence = evidence_selection(items, {"topic": "other"}, settings.web_search_max_results)
-            if evidence:
-                writer(BusinessEvent("sources", {"sources": [{key: value for key, value in item.items()
-                    if key != "summary"} for item in evidence]}))
-                # 来源标识由服务端固定输出，不能依赖模型是否遵守标题要求。
-                writer(BusinessEvent("answer_delta", {"content": "联网检索参考\n"}))
-            writer(BusinessEvent("status", {"stage": "answer", "message": "正在整理回复"}))
-            return {"evidence": evidence, "search_calls": calls, "search_seconds": spent,
-                    "search_failure": failure or ("未找到可核实的联网信息，请尝试更明确的城市、地点或日期。" if not evidence else ""), "web_requests": []}
+        def answer_messages(state: State):
+            return [*state["messages"], SystemMessage(content=ANSWER_PROMPT)]
+
+        async def draft_answer(state: State):
+            if state["route_requested"] and state["route_result"] is None:
+                return {"reviewed_reply": state["route_notice"] or safe_route_reply(None), "next_step": "answer"}
+            messages = answer_messages(state)
+            if state["route_requested"]:
+                messages.append(SystemMessage(content="仅描述本轮已核验的可用路线，逐一核对用户已明确的要求；回复必须说明这是查询时刻的估算方案，不是实时到站保证，不承诺当前一定赶得上。"))
+            if state["review_attempts"]:
+                messages.append(SystemMessage(content="上一版路线回复未通过可行性检查。仅使用实际返回的当前可用路线，核对用户要求、线路和上下车站，不新增方案，不声称保证实时可乘或按未来时刻规划。"))
+            result = await model.ainvoke(messages)
+            draft = result.content if isinstance(result.content, str) and not result.tool_calls else ""
+            return {"draft_reply": draft, "next_step": "review_answer"}
+
+        async def review_answer(state: State):
+            # Draft/review node model chunks stay private; only the final answer node can publish text.
+            if state["route_requested"]:
+                approved = bool(state["draft_reply"]) and await reply_reviewer.review(
+                    state["draft_reply"], state["route_result"], state["messages"], [])
+            else:
+                approved = bool(state["draft_reply"]) and await reply_reviewer.review_general(
+                    state["draft_reply"], state["messages"], [])
+            attempts = state["review_attempts"] + 1
+            logger.info("route_reply_review attempt=%d approved=%s", attempts, approved)
+            if approved:
+                return {"review_attempts": attempts, "reviewed_reply": state["draft_reply"], "next_step": "answer"}
+            if not state["route_requested"]:
+                return {"review_attempts": attempts, "reviewed_reply": "暂时无法核实这条回复中的出行建议，不能将未经路线查询确认的内容作为可行方案推荐。请明确城市、起终点和出发时间后重试。", "next_step": "answer"}
+            if attempts < 2:
+                return {"review_attempts": attempts, "next_step": "draft_answer"}
+            return {"review_attempts": attempts, "route_result": None,
+                    "reviewed_reply": "暂时无法确认查询到的方案符合你的出行条件，不能作为可行路线推荐。请补充或调整出发时间、起终点或出行要求后重试。",
+                    "next_step": "answer"}
 
         async def answer(state: State):
-            # 无依据时直接输出明确说明，不额外调用模型填补不存在的查询结果。
-            if state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]:
-                text = state["search_failure"]
-                # 返回的 AIMessage 会进入 messages 流，不能再经 custom 通道发送同一文本。
-                return {"messages": [AIMessage(content=text)]}
-            evidence = []
-            if state["evidence"] or state["search_failure"]:
-                # 网页摘要放在工具结果角色中，避免将不可信网页内容提升为系统指令。
-                evidence_id = uuid4().hex
-                evidence = [AIMessage(content="", tool_calls=[{"name": "web_search_evidence", "args": {},
-                    "id": evidence_id, "type": "tool_call"}]), ToolMessage(tool_call_id=evidence_id,
-                    content=json.dumps({"evidence": state["evidence"], "search_note": state["search_failure"]}, ensure_ascii=False))]
-            result = await model.ainvoke([*state["messages"], *evidence, SystemMessage(content=ANSWER_PROMPT)])
-            return {"messages": [result]}
+            if state["route_requested"]:
+                route = public_route(state["route_result"]) if state["route_result"] is not None else None
+                if route is not None:
+                    get_stream_writer()(BusinessEvent("route", route))
+            return {"messages": [AIMessage(content=state["reviewed_reply"])]}
 
         # 只有最终回答节点的文本对外流出；规划和工具内部消息不会直接暴露给页面。
         builder = StateGraph(State)
@@ -252,14 +261,18 @@ class ChatGraph:
         builder.add_node("human_input", human_input)
         builder.add_node("tools", execute_tools)
         builder.add_node("answer", answer)
-        builder.add_node("web_search", web_search)
-        builder.add_edge("web_search", "answer")
+        builder.add_node("draft_answer", draft_answer)
+        builder.add_node("review_answer", review_answer)
+        builder.add_conditional_edges("draft_answer", lambda state: state["next_step"],
+                                      {"answer": "answer", "review_answer": "review_answer"})
+        builder.add_conditional_edges("review_answer", lambda state: state["next_step"],
+                                      {"answer": "answer", "draft_answer": "draft_answer"})
         builder.add_edge(START, "plan")
         builder.add_conditional_edges("plan", lambda state: state["next_step"],
-                                      {"gate": "gate", "answer": "answer", "human_input": "human_input"})
+                                      {"gate": "gate", "answer": "draft_answer", "human_input": "human_input"})
         builder.add_conditional_edges("gate", lambda state: state["next_step"], {"tools": "tools", "human_input": "human_input", "plan": "plan"})
         builder.add_conditional_edges("tools", lambda state: state["next_step"],
-                                      {"plan": "plan", "answer": "answer", "human_input": "human_input", "web_search": "web_search"})
+                                      {"plan": "plan", "answer": "draft_answer", "human_input": "human_input"})
         builder.add_edge("human_input", "plan")
         builder.add_edge("answer", END)
         self.checkpointer = InMemorySaver()
@@ -295,13 +308,15 @@ class ChatGraph:
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
             input_value = Command(resume={"values": values} if values is not None else request.message) if request.resume_token else {
                 "messages": messages, "tool_calls": 0, "planning_steps": 0, "next_step": "plan",
-                "pending_input": None, "unanswered_calls": [], "web_requests": [], "evidence": [], "search_calls": 0, "search_seconds": 0,
-                "has_traffic_facts": False, "search_failure": "",
+                "pending_input": None, "unanswered_calls": [],
+                "route_requested": False, "route_result": None, "map_attempts": [],
+                "route_notice": "",
+                "draft_reply": "", "reviewed_reply": "", "review_attempts": 0,
             }
             async for mode, payload in self.graph.astream(
                 input_value, config={"configurable": {"thread_id": thread_id},
                                      "callbacks": [token_usage_callback],
-                                     "recursion_limit": self.settings.max_planning_steps * 3 + 8},
+                                     "recursion_limit": self.settings.max_planning_steps * 3 + 16},
                 stream_mode=["messages", "updates", "custom"],
             ):
                 if mode == "custom" and isinstance(payload, BusinessEvent):

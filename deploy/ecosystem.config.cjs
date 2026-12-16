@@ -16,7 +16,7 @@ module.exports = {
       interpreter: 'none', args: ['-m', 'uvicorn', 'luxiango_agents.main:app', '--host', '127.0.0.1', '--port', '8000'],
       env: selected(['AGENT_API_TOKEN', 'MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CHELAILE_BASE_URL', 'CHELAILE_API_KEY', 'MAX_TOOL_CALLS', 'MAX_PLANNING_STEPS', 'MAX_OUTPUT_TOKENS', 'MAX_CONTEXT_CHARS',
         'TENCENT_MAP_ENABLED', 'TENCENT_MAP_KEY', 'TENCENT_MAP_TIMEOUT_SECONDS', 'TENCENT_MAP_BUDGET_SECONDS',
-        'WEB_SEARCH_ENABLED', 'BOCHA_API_KEY', 'BOCHA_BASE_URL', 'WEB_SEARCH_TIMEOUT_SECONDS', 'WEB_SEARCH_BUDGET_SECONDS', 'WEB_SEARCH_MAX_CALLS', 'WEB_SEARCH_MAX_RESULTS', 'REDIS_HOST', 'REDIS_PORT', 'REDIS_PASSWORD', 'REDIS_DATABASE', 'REDIS_NAMESPACE']),
+        'REDIS_HOST', 'REDIS_PORT', 'REDIS_PASSWORD', 'REDIS_DATABASE', 'REDIS_NAMESPACE']),
     },
     {
       ...common, name: 'luxiango-backend', cwd: path.join(root, 'backend'),
