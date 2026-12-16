@@ -1,6 +1,15 @@
-package com.luxiango.chat;
+package com.luxiango.service.impl;
 
-import com.luxiango.common.ChatProperties;
+import com.luxiango.chat.*;
+import com.luxiango.common.*;
+import com.luxiango.dto.ChatStreamDTO;
+import com.luxiango.service.*;
+import org.springframework.stereotype.Service;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import java.time.Duration;
+import java.util.*;
+
+import com.luxiango.config.ChatProperties;
 import com.luxiango.integration.AgentClient;
 import com.luxiango.integration.SseReader;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,28 +35,39 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /** 对外聊天网关：校验请求、限制并发，按白名单转发 Agent 的 SSE 业务事件。 */
-@RestController
-public class ChatController {
-    private static final Logger logger = LoggerFactory.getLogger(ChatController.class);
+@Service
+public class ChatServiceImpl implements ChatService {
+    private static final Logger logger = LoggerFactory.getLogger(ChatServiceImpl.class);
     private final AgentClient agent;
     private final ObjectMapper json;
     private final ChatProperties properties;
     private final ExecutorService readers;
     private final Semaphore permits;
+    private final ConversationService records;
+    private final Sessions sessions;
+    private final ThreadLocal<StreamState> state=new ThreadLocal<>();
+    private static final DefaultRedisScript<Long> UNLOCK=new DefaultRedisScript<>("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end",Long.class);
+    private static class StreamState {
+        final long started=System.nanoTime();
+        final StringBuilder text=new StringBuilder();
+        final Map<String,Object> artifacts=new LinkedHashMap<>();
+        String conversation,user,turn,request,status="interrupted",code="STREAM_INTERRUPTED",message="回复已中断，请重试。",stage="gateway";
+        long lastSaved=System.nanoTime(); Long firstToken;
+    }
     // 读取任务与响应线程间传递帧和连接结束信号；正常完成仍必须收到业务 done 事件。
     private record Item(SseReader.Frame frame, boolean ended, boolean failed) {}
 
-    public ChatController(AgentClient agent, ObjectMapper json, ChatProperties properties, ExecutorService readers) {
+    public ChatServiceImpl(AgentClient agent, ObjectMapper json, ChatProperties properties, ExecutorService readers, ConversationService records,Sessions sessions) {
         this.agent = agent;
+        this.records=records;this.sessions=sessions;
         this.json = json;
         this.properties = properties;
         this.readers = readers;
         this.permits = new Semaphore(properties.maxConcurrentRequests());
     }
 
-    @PostMapping("/api/v1/chat/stream")
     public void chat(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        response.setHeader("X-Request-ID", UUID.randomUUID().toString());
+        if(response.getHeader("X-Request-ID")==null) response.setHeader("X-Request-ID",UUID.randomUUID().toString());
         if (!properties.ready()) { error(response, 503, "NOT_READY", "请先配置 Agent 内部凭据。"); return; }
         if (request.getContentType() == null || !request.getContentType().toLowerCase().startsWith("application/json")) {
             error(response, 400, "INVALID_REQUEST", "请使用 JSON 格式发送消息。"); return;
@@ -58,16 +78,25 @@ public class ChatController {
         // 即使请求没有 Content-Length，也通过多读一个字节识别超限请求体。
         byte[] body = request.getInputStream().readNBytes(properties.maxBodyBytes() + 1);
         if (body.length > properties.maxBodyBytes()) { error(response, 413, "PAYLOAD_TOO_LARGE", "请求内容过大。"); return; }
+        ChatStreamDTO payload;
         try {
-            ChatRequest payload = json.readValue(body, ChatRequest.class);
-            if (payload == null || !payload.valid(properties)) throw new IllegalArgumentException();
-        } catch (Exception ignored) {
-            error(response, 400, "INVALID_REQUEST", "消息格式无效或超出上下文限制，请缩短消息或新建对话。"); return;
-        }
+            payload=json.readValue(body,ChatStreamDTO.class);
+            if(payload==null || payload.message()==null || payload.message().isBlank() || payload.message().codePointCount(0,payload.message().length())>properties.maxMessageChars()) throw new IllegalArgumentException();
+            UUID.fromString(payload.conversation_id());UUID.fromString(payload.client_message_id());UUID.fromString(payload.client_request_id());
+            if(payload.resume_token()!=null && !payload.resume_token().matches("[A-Za-z0-9_-]{43}")) throw new IllegalArgumentException();
+            if(payload.human_input()!=null && (payload.resume_token()==null || !HumanInputContracts.validSubmission(payload.human_input()))) throw new IllegalArgumentException();
+        } catch(Exception ignored) { error(response,400,"INVALID_REQUEST","消息格式无效或缺少会话标识。");return; }
         // 不排队等待执行额度，避免客户端占着连接却迟迟得不到响应。
         if (!permits.tryAcquire()) { error(response, 503, "SERVICE_BUSY", "服务繁忙，请稍后重试。"); return; }
+        String requestId=response.getHeader("X-Request-ID"), lock="lx:chat:lock:"+payload.conversation_id();
+        boolean locked=false;
         try {
-            var upstream = agent.open(body);
+            locked=Boolean.TRUE.equals(sessions.redis().opsForValue().setIfAbsent(lock,requestId,properties.requestTimeout().plusSeconds(30)));
+            if(!locked) throw new ApiException(409,"CONVERSATION_BUSY","当前会话正在回复，请稍后重试。");
+            var started=records.begin(payload,requestId);
+            var current=new StreamState();current.conversation=payload.conversation_id();current.user=Access.current().id();current.turn=started.turnId();current.request=requestId;
+            state.set(current);current.stage="upstream_headers";
+            var upstream = agent.open(started.agentBody(),requestId);
             try (InputStream input = upstream.body()) {
                 if (upstream.statusCode() != 200) {
                     // Agent 接受请求前仍可返回 HTTP 错误；内部鉴权等细节统一映射为上游不可用。
@@ -80,8 +109,10 @@ public class ChatController {
                 if (!type.toLowerCase().startsWith("text/event-stream")) {
                     error(response, 502, "AGENT_UNAVAILABLE", "Agent 未返回有效的流式响应。"); return;
                 }
-                proxy(input, response);
+                state.get().stage="stream";proxy(input,response);
             }
+        } catch(ApiException ex) {
+            error(response,ex.status,ex.code,ex.getMessage());
         } catch (HttpTimeoutException ignored) {
             error(response, 504, "TIMEOUT", "等待 Agent 响应超时。");
         } catch (InterruptedException ignored) {
@@ -89,8 +120,17 @@ public class ChatController {
         } catch (IOException ignored) {
             if (!response.isCommitted()) error(response, 502, "AGENT_UNAVAILABLE", "Agent 服务连接失败。");
         } finally {
-            // 成功、异常及客户端断线都归还执行额度。
-            permits.release();
+            var current=state.get();
+            try {
+                if(current!=null) {
+                    records.finish(current.turn,current.request,current.text.toString(),current.artifacts,current.status,current.code,current.message,
+                        (System.nanoTime()-current.started)/1_000_000,current.firstToken,current.stage);
+                    if(!current.status.equals("waiting_input") && !current.code.equals("HITL_VALIDATION")) records.clearPending(current.conversation);
+                }
+            } finally {
+                state.remove();permits.release();
+                if(locked) sessions.redis().execute(UNLOCK,List.of(lock),requestId);
+            }
         }
     }
 
@@ -179,6 +219,8 @@ public class ChatController {
 
     private void error(HttpServletResponse response, int status, String code, String message) throws IOException {
         // 响应头已提交后不能再切换 HTTP 状态，流内错误由 proxy 通过 error 事件表达。
+        var current=state.get();
+        if(current!=null) {current.status=code.equals("TIMEOUT")?"timeout":"failed";current.code=code;current.message=message;}
         if (response.isCommitted()) return;
         response.resetBuffer();
         response.setStatus(status);
@@ -188,6 +230,26 @@ public class ChatController {
     }
 
     private void emit(HttpServletResponse response, String event, Map<String, ?> data) throws IOException {
+        var current=state.get();
+        if(current!=null) {
+            switch(event) {
+                case "answer_delta" -> {
+                    String delta=String.valueOf(data.get("content"));
+                    if(current.text.length()+delta.length()>262144) throw new ApiException(502,"OUTPUT_LIMIT","回复内容过大。");
+                    current.text.append(delta);
+                    if(current.firstToken==null) current.firstToken=(System.nanoTime()-current.started)/1_000_000;
+                }
+                case "route","sources","status" -> current.artifacts.put(event,data);
+                case "input_required" -> {
+                    var publicInput=new LinkedHashMap<>(data);publicInput.remove("resume_token");current.artifacts.put("input_required",publicInput);
+                    records.savePending(current.conversation,current.user,new LinkedHashMap<>(data));
+                }
+                case "done" -> { current.status=current.artifacts.containsKey("input_required")?"waiting_input":"complete";current.code="";current.message="";current.stage=""; }
+                case "error" -> { current.code=String.valueOf(data.get("code"));current.message=String.valueOf(data.get("message"));current.status=current.code.equals("TIMEOUT")?"timeout":"failed"; }
+                default -> { }
+            }
+            if(System.nanoTime()-current.lastSaved>Duration.ofSeconds(1).toNanos()) { records.progress(current.turn,current.request,current.text.toString(),current.artifacts);current.lastSaved=System.nanoTime(); }
+        }
         write(response, "event: " + event + "\ndata: " + json.writeValueAsString(data) + "\n\n");
     }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue';
-import { onHide, onUnload } from '@dcloudio/uni-app';
+import { onLoad, onHide, onUnload, onShow } from '@dcloudio/uni-app';
 import { ChatSession } from '../../api/session';
 import { openChatStream } from '../../platform/stream';
 import HumanInputCard from '../../components/HumanInputCard.vue';
@@ -8,19 +8,45 @@ import SourceReferences from '../../components/SourceReferences.vue';
 import RouteCard from '../../components/RouteCard.vue';
 import MarkdownContent from '../../components/MarkdownContent.vue';
 import { cardFor } from '../../api/human';
+import { account, prepareLogin, requireAccount, restoreAccount } from '../../api/account';
+import { createConversation, getConversation } from '../../api/conversations';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
 const bottom = ref('');
-const canSend = computed(() => !!draft.value.trim() && !session.busy);
+const preparing = ref(true), pageError = ref('');
+let initialized = false;
+const canSend = computed(() => !!draft.value.trim() && !session.busy && !preparing.value);
 const waitingLabel = computed(() => session.showHumanInput && session.humanInput ? cardFor(session.humanInput).fields
   .filter(field => !field.visible_when).map(field => field.label).join('、') : '');
 const suggestions = ['查询上海 71 路公交', '人民广场有哪些站点？', '支持查询哪些城市？'];
 
-function send(text = draft.value) {
-  if (session.send(text)) draft.value = '';
+async function send(text = draft.value) {
+  if (preparing.value || session.busy || !text.trim() || !requireAccount()) return;
+  preparing.value = true; pageError.value = '';
+  try {
+    if (!session.conversationId) session.conversationId = (await createConversation()).id;
+    if (session.send(text)) draft.value = '';
+  } catch (error) { pageError.value = (error as Error).message; }
+  finally { preparing.value = false; }
 }
 function newChat() { session.reset(); draft.value = ''; }
+function history() { uni.navigateTo({ url: '/pages/history/index' }); }
+function myAccount() { uni.navigateTo({ url: '/pages/account/index' }); }
+onLoad(async options => {
+  try {
+    await prepareLogin(); await restoreAccount();
+    if (!requireAccount()) return;
+    if (options?.conversation_id) session.restore(await getConversation(String(options.conversation_id)));
+    initialized = true;
+  } catch (error) { pageError.value = (error as Error).message; }
+  finally { preparing.value = false; }
+});
+onShow(async () => {
+  if (!initialized) return;
+  try { await restoreAccount(); if (session.conversationId && !session.busy) session.restore(await getConversation(session.conversationId)); }
+  catch (error) { pageError.value = (error as Error).message; }
+});
 watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.sources.length}${!!turn.route}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
   await nextTick();
@@ -37,10 +63,9 @@ onUnload(() => session.dispose());
         <image class="brand-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" />
         <view><text class="brand-name">路享 Go</text><text class="brand-caption">公共交通助手</text></view>
       </view>
-      <!-- #ifndef MP-WEIXIN -->
-      <button class="new-chat" :disabled="session.busy" aria-label="开始新对话" @tap="newChat">＋ 新对话</button>
-      <!-- #endif -->
+      <view class="chat-actions"><button aria-label="查看历史会话" @tap="history">历史</button><button aria-label="查看我的账号" @tap="myAccount">账号</button><button :disabled="session.busy || preparing" aria-label="开始新对话" @tap="newChat">＋ 新对话</button></view>
     </view>
+    <view v-if="pageError" class="page-error" role="alert">{{ pageError }}</view>
 
     <scroll-view class="conversation" scroll-y :scroll-into-view="bottom" :scroll-with-animation="false">
       <view v-if="!session.turns.length" class="welcome">
@@ -50,7 +75,7 @@ onUnload(() => session.dispose());
         <view class="route-art" aria-hidden="true"><view class="art-origin" /><view class="art-track" /><view class="art-end" /></view>
         <view class="suggestions">
           <text class="suggestions-label">你可以这样问</text>
-          <button v-for="(suggestion, index) in suggestions" :key="suggestion" class="suggestion" @tap="send(suggestion)">
+          <button v-for="(suggestion, index) in suggestions" :key="suggestion" class="suggestion" :disabled="preparing" @tap="send(suggestion)">
             <text class="suggestion-index">0{{ index + 1 }}</text><text class="suggestion-text">{{ suggestion }}</text><text class="suggestion-arrow" aria-hidden="true">↗</text>
           </button>
         </view>
@@ -105,6 +130,10 @@ onUnload(() => session.dispose());
 .brand-caption { display: block; font-size: 11px; letter-spacing: 2px; color: var(--muted); margin-top: 3px; }
 .new-chat { background: transparent; border: 1px solid var(--border); border-radius: 22px; font-size: 13px; line-height: 42px; padding: 0 16px; color: var(--muted); cursor: pointer; }
 .new-chat[disabled] { opacity: .45; }
+.chat-actions { display:flex; gap:8px; align-items:center; }
+.chat-actions button { background:transparent; border:0; padding:0 5px; line-height:40px; font-size:11px; color:var(--muted); }
+.chat-actions button:after { border:0; }
+.page-error { color:var(--error); background:#fff4f2; padding:12px 20px; font-size:12px; line-height:1.6; }
 .conversation { flex: 1; height: 0; min-height: 0; }
 .welcome { padding: 52px 48px 24px; position: relative; }
 .eyebrow { color: var(--primary); font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 9px; letter-spacing: 1px; }

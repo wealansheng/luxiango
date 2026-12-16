@@ -7,6 +7,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     agent_api_token: SecretStr = SecretStr("")
+    redis_host: str = "127.0.0.1"
+    redis_port: int = Field(6379, ge=1, le=65535)
+    redis_password: SecretStr = SecretStr("")
+    redis_database: int = Field(0, ge=0, le=15)
+    redis_namespace: str = Field("", pattern=r"^[A-Za-z0-9_:.-]{0,100}$")
     model_base_url: str = "https://api.openai.com/v1"
     model_name: str = "gpt-4.1-mini"
     model_api_key: SecretStr = SecretStr("")
@@ -40,7 +45,6 @@ class Settings(BaseSettings):
     web_search_budget_seconds: float = Field(20, gt=0, le=60)
     web_search_max_calls: int = Field(2, ge=1, le=2)
     web_search_max_results: int = Field(5, ge=1, le=5)
-    web_search_official_domains: str = "gov.cn,12306.cn,shmetro.com,bjsubway.com,dpm.org.cn"
 
     @property
     def ready(self) -> bool:

@@ -1,11 +1,12 @@
-package com.luxiango.chat;
+package com.luxiango.dto;
 
-import com.luxiango.common.ChatProperties;
+import com.luxiango.config.ChatProperties;
+import com.luxiango.chat.HumanInputContracts;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
 
 /** 对外聊天请求；历史只允许用户与助手文本，恢复凭据和表单按需携带。 */
-public record ChatRequest(List<Message> messages, String message, String resume_token, JsonNode human_input) {
+public record AgentChatDTO(List<Message> messages, String message, String resume_token, JsonNode human_input) {
     public record Message(String role, String content) {}
 
     public boolean valid(ChatProperties p) {

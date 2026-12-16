@@ -1,0 +1,4 @@
+import type { User } from './api';
+export const registered = new Map([['Dashboard', '/dashboard'], ['Admins', '/admins'], ['Roles', '/roles'], ['Permissions', '/permissions'], ['Dictionaries', '/dictionaries'], ['Users', '/users'], ['Conversations', '/conversations'], ['Usage', '/usage'], ['Requests', '/requests'], ['Logs', '/logs'], ['Online', '/online'], ['Services', '/services']]);
+export function menusFor(user: User) { const seen = new Set<string>(); return user.menus.filter(menu => { if (registered.get(menu.component) !== menu.route || seen.has(menu.route)) return false; seen.add(menu.route); return true; }).sort((a, b) => a.sort_order - b.sort_order); }
+export function can(user: User | null, permission: string) { return !!user && (user.super_admin || user.permissions.includes(permission)); }

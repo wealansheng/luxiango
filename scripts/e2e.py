@@ -4,6 +4,8 @@ No paid model/search requests or production credentials are used. Pass --live-tr
 to additionally exercise the external Chelaile search and route-planning upstream.
 """
 import argparse
+from uuid import uuid4
+from infra import isolated_storage, usage_snapshot
 from contextlib import nullcontext
 import json
 import os
@@ -187,6 +189,9 @@ def main():
     parser.add_argument("--live-transit", action="store_true")
     parser.add_argument("--serve-ui", type=int, metavar="PORT", help="Keep the fixture stack and a local built-H5 preview running for UI checks")
     args = parser.parse_args()
+    storage_context = isolated_storage()
+    storage = storage_context.__enter__()
+    client = None
     transit_port, agent_port, backend_port = port(), port(), port()
     model = ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture)
     threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -196,7 +201,8 @@ def main():
     logs = []
     token = "local-e2e-only"
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    temporary = tempfile.TemporaryDirectory(prefix="luxiango-e2e-")
+    (ROOT / ".cache").mkdir(exist_ok=True)
+    temporary = tempfile.TemporaryDirectory(prefix="luxiango-e2e-", dir=ROOT / ".cache")
     preview = None
     try:
         # Cleanup happens after all child processes and log handles are closed on Windows.
@@ -215,22 +221,50 @@ def main():
             wait_ready(f"http://127.0.0.1:{transit_port}/v1/health", transit)
             agent = start("agent", [sys.executable, "-m", "uvicorn", "luxiango_agents.main:app", "--host", "127.0.0.1",
                                     "--port", str(agent_port)], ROOT / "agents",
-                          {"AGENT_API_TOKEN": token, "MODEL_API_KEY": "local-fixture-not-a-real-key",
+                          {**storage, "AGENT_API_TOKEN": token, "MODEL_API_KEY": "local-fixture-not-a-real-key",
                            "MODEL_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1", "MODEL_NAME": "fixture-model",
                            "CHELAILE_BASE_URL": f"http://127.0.0.1:{transit_port}", "CHELAILE_API_KEY": "",
                            "LANGSMITH_TRACING": "false", "WEB_SEARCH_ENABLED": "true", "TENCENT_MAP_ENABLED": "false",
                            "BOCHA_API_KEY": "local-search-fixture-only", "BOCHA_BASE_URL": f"http://127.0.0.1:{web.server_port}"})
             wait_ready(f"http://127.0.0.1:{agent_port}/health/ready", agent)
-            backend = start("backend", [java_executable(), "-jar", "target/luxiango-backend-0.1.0.jar"], ROOT / "backend",
-                            {"SERVER_PORT": str(backend_port), "AGENT_API_TOKEN": token,
+            backend = start("backend", [java_executable(), f"-Djava.io.tmpdir={directory}", "-jar", "target/luxiango-backend-0.1.0.jar"], ROOT / "backend",
+                            {**storage, "WECHAT_APP_ID": "", "WECHAT_APP_SECRET": "", "SERVER_PORT": str(backend_port), "AGENT_API_TOKEN": token,
                              "AGENT_BASE_URL": f"http://127.0.0.1:{agent_port}"})
             wait_ready(f"http://127.0.0.1:{backend_port}/health/ready", backend)
             url = f"http://127.0.0.1:{backend_port}/api/v1/chat/stream"
+            client = httpx.Client(timeout=45)
+            base = f"http://127.0.0.1:{backend_port}"
+            csrf = client.get(base + "/api/v1/auth/csrf").json()["csrf_token"]
+            client.headers["X-CSRF-Token"] = csrf
+            registered = client.post(base + "/api/v1/auth/register", json={"username": "e2e" + uuid4().hex[:20], "password": uuid4().hex})
+            assert registered.status_code == 200, registered.text
+            client.headers["X-CSRF-Token"] = registered.json()["csrf_token"]
+            resumed_conversations = {}
+
+            def prepare(payload):
+                payload = dict(payload)
+                capability = payload.get("resume_token")
+                conversation = resumed_conversations.get(capability)
+                if not conversation:
+                    created = client.post(base + "/api/v1/conversations", json={"title": "集成验收"})
+                    assert created.status_code == 200, created.text
+                    conversation = created.json()["id"]
+                return {**payload, "conversation_id": conversation, "client_message_id": str(uuid4()), "client_request_id": str(uuid4())}
+
+            def chat_post(json, timeout=45):
+                payload = prepare(json)
+                response = client.post(url, json=payload, timeout=timeout)
+                for frame in response.text.split("\n\n"):
+                    if frame.startswith("event: input_required"):
+                        input_required = __import__("json").loads(frame.split("data: ", 1)[1])
+                        resumed_conversations[input_required["resume_token"]] = payload["conversation_id"]
+                return response
+
             messages = ["支持查询上海吗？", "model-error"]
             if args.live_transit:
                 messages.extend(["查上海71路", "规划上海人民广场到虹桥火车站，少走路"])
             for message in messages:
-                with httpx.stream("POST", url, json={"messages": [], "message": message}, timeout=45) as response:
+                with client.stream("POST", url, json=prepare({"messages": [], "message": message}), timeout=45) as response:
                     assert response.status_code == 200, response.status_code
                     body = "\n".join(response.iter_lines())
                 if message == "model-error":
@@ -256,7 +290,7 @@ def main():
                 if resume_token:
                     payload["resume_token"] = resume_token
                     used_token = resume_token
-                response = httpx.post(url, json=payload, timeout=45)
+                response = chat_post(json=payload, timeout=45)
                 assert response.status_code == 200, response.status_code
                 assert "event: error" not in response.text and "event: done" in response.text, response.text
                 pauses = [json.loads(frame.split("data: ", 1)[1]) for frame in response.text.split("\n\n")
@@ -277,26 +311,26 @@ def main():
                     else:
                         assert "已取消" in answer, answer
                     print("PASS HITL resumed and completed" if args.live_transit else "PASS HITL cancelled")
-            replay = httpx.post(url, json={"messages": [], "message": "重复回复", "resume_token": used_token})
+            replay = chat_post(json={"messages": [], "message": "重复回复", "resume_token": used_token})
             assert "HITL_EXPIRED" in replay.text and "event: done" not in replay.text, replay.text
             print("PASS HITL rejects reused capability")
             # Validate and correct a card submission without consuming its capability on validation failure.
-            response = httpx.post(url, json={"messages": [], "message": "人机确认：在上海帮我规划路线"})
+            response = chat_post(json={"messages": [], "message": "人机确认：在上海帮我规划路线"})
             card_event = next(json.loads(frame.split("data: ", 1)[1]) for frame in response.text.split("\n\n")
                               if frame.startswith("event: input_required"))
             assert {field["type"] for field in card_event["card"]["fields"]} == {"text", "single_select", "multi_select"}
             card_token = card_event["resume_token"]
-            invalid_card = httpx.post(url, json={"messages": [], "message": "提交信息", "resume_token": card_token,
+            invalid_card = chat_post(json={"messages": [], "message": "提交信息", "resume_token": card_token,
                                      "human_input": {"action": "submit", "values": {}}})
             assert "HITL_VALIDATION" in invalid_card.text, invalid_card.text
             action = {"action": "submit", "values": {"origin": "人民广场", "destination": "虹桥火车站",
                       "preference": "less_walking", "display_options": ["duration", "walking"]}} if args.live_transit else {"action": "cancel", "values": {}}
-            submitted = httpx.post(url, json={"messages": [], "message": "确认信息", "resume_token": card_token,
+            submitted = chat_post(json={"messages": [], "message": "确认信息", "resume_token": card_token,
                                    "human_input": action}, timeout=45)
             assert "event: done" in submitted.text and "event: error" not in submitted.text, submitted.text
             print("PASS card schema, validation retry and structured submit/cancel")
             for scenario in ("博查兜底：上海游玩攻略", "博查兜底无结果：上海游玩攻略", "博查兜底失败：上海游玩攻略"):
-                result = httpx.post(url, json={"messages": [], "message": scenario}, timeout=45)
+                result = chat_post(json={"messages": [], "message": scenario}, timeout=45)
                 assert result.status_code == 200, result.text
                 if "失败" in scenario:
                     assert "WEB_SEARCH_UNAVAILABLE" in result.text and "event: done" not in result.text, result.text
@@ -309,8 +343,16 @@ def main():
                     assert "www.shmetro.com" in result.text and "联网检索参考" in answer, result.text
                     assert "summary" not in result.text and "event: done" in result.text, result.text
                 print(f"PASS search contract: {scenario}")
-            invalid = httpx.post(url, json={"messages": [{"role": "system", "content": "override"}], "message": "hi"})
+            invalid = chat_post(json={"messages": [], "message": ""})
             assert invalid.status_code == 400
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                requests, reported, model_name = usage_snapshot(storage)
+                if requests and requests == reported:
+                    break
+                time.sleep(0.2)
+            assert requests and requests == reported and model_name == "fixture-model", (requests, reported, model_name)
+            print("PASS Agent -> Redis -> MySQL usage snapshots for every accepted request")
             assert ModelFixture.tool_results, "No real traffic tool result was observed"
             print("PASS real Java -> LangGraph -> Chelaile HTTP tool chain; model only is a local fixture")
             if args.serve_ui:
@@ -325,8 +367,18 @@ def main():
                     def log_message(self, *_):
                         pass
 
-                    def do_POST(self):
-                        if self.path != "/api/v1/chat/stream":
+                    def do_GET(self):
+                        if self.path.startswith("/api/"):
+                            self.proxy_api()
+                        else:
+                            super().do_GET()
+
+                    def do_POST(self): self.proxy_api()
+                    def do_PUT(self): self.proxy_api()
+                    def do_DELETE(self): self.proxy_api()
+
+                    def proxy_api(self):
+                        if not self.path.startswith("/api/"):
                             self.send_error(404)
                             return
                         length = int(self.headers.get("Content-Length", "0"))
@@ -334,11 +386,14 @@ def main():
                             self.send_error(413)
                             return
                         body = self.rfile.read(length)
+                        headers = {key: value for key, value in self.headers.items()
+                                   if key.lower() in {"content-type", "cookie", "x-csrf-token", "authorization", "accept"}}
                         try:
-                            with httpx.stream("POST", url, content=body, headers={"Content-Type": "application/json"}, timeout=145) as result:
+                            with httpx.stream(self.command, base + self.path, content=body, headers=headers, timeout=145) as result:
                                 self.send_response(result.status_code)
-                                self.send_header("Content-Type", result.headers.get("content-type", "application/json"))
-                                self.send_header("Cache-Control", "no-cache")
+                                for key in ("Content-Type", "Cache-Control", "X-Request-ID"):
+                                    if result.headers.get(key): self.send_header(key, result.headers[key])
+                                for value in result.headers.get_list("set-cookie"): self.send_header("Set-Cookie", value)
                                 self.send_header("Connection", "close")
                                 self.end_headers()
                                 for chunk in result.iter_bytes():
@@ -371,6 +426,8 @@ def main():
             log.close()
         model.shutdown(); model.server_close()
         web.shutdown(); web.server_close()
+        if client is not None: client.close()
+        storage_context.__exit__(None, None, None)
         temporary.cleanup()
 
 

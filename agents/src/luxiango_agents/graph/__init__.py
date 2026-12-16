@@ -177,7 +177,6 @@ class ChatGraph:
             from langgraph.config import get_stream_writer
             writer = get_stream_writer()
             writer(BusinessEvent("status", {"stage": "web_search", "message": "正在联网查询"}))
-            domains = [domain.strip().lower() for domain in settings.web_search_official_domains.split(",") if domain.strip()]
             items = list(state["evidence"])
             calls, spent = state["search_calls"], state["search_seconds"]
             failure = ""
@@ -191,23 +190,22 @@ class ChatGraph:
                         ("city", "origin", "destination", "travel_date", "query") if request.get(key)))[:600]
                     freshness = "oneWeek" if request["topic"] == "disruption" else "noLimit"
                     for attempt in range(2):
-                        # 同时扣除本轮累计次数和时间；第二次只用于改写或放宽检索范围。
+                        # 同时扣除本轮累计次数和时间；空结果时第二次改写检索词。
                         remaining = settings.web_search_budget_seconds - spent - (time.monotonic() - started)
                         if calls >= settings.web_search_max_calls or remaining <= 0:
                             failure = "本轮联网查询预算已用尽，部分信息未核实。"
                             break
                         calls += 1
-                        selected_domains = domains if attempt == 0 and request["topic"] not in {"guide", "attraction", "nearby"} else []
                         async with asyncio.timeout(min(settings.web_search_timeout_seconds, remaining)):
                             # 只在实际发起搜索时计数，不把交通查询、禁用搜索或预算拒绝算作联网次数。
                             record_search()
-                            found = await web_provider.search(query if attempt == 0 else query + " 官方 出行信息",
-                                freshness=freshness, domains=selected_domains, count=settings.web_search_max_results)
-                        eligible = evidence_selection(found, request, domains, settings.web_search_max_results)
+                            found = await web_provider.search(query if attempt == 0 else query + " 出行信息",
+                                freshness=freshness, count=settings.web_search_max_results)
+                        eligible = evidence_selection(found, request, settings.web_search_max_results)
                         items.extend(eligible)
                         request_items.extend(eligible)
-                        selected = evidence_selection(request_items, {"topic": "other"}, domains, settings.web_search_max_results)
-                        if len(selected) >= 2 or any(item["official"] for item in selected):
+                        selected = evidence_selection(request_items, {"topic": "other"}, settings.web_search_max_results)
+                        if selected:
                             break
                 except (ChatError, TimeoutError) as exc:
                     error_code = exc.code if isinstance(exc, ChatError) else "WEB_SEARCH_TIMEOUT"
@@ -221,10 +219,10 @@ class ChatGraph:
                     logger.info("web_search provider=bocha reason=%s elapsed_ms=%d calls=%d evidence=%d code=%s",
                                 request["reason"], int(elapsed * 1000), calls - request_started_calls, len(items), error_code or "ok")
             # 汇总整轮证据后统一编号，避免不同查询都从 [1] 开始而产生引用冲突。
-            evidence = evidence_selection(items, {"topic": "other"}, domains, settings.web_search_max_results)
+            evidence = evidence_selection(items, {"topic": "other"}, settings.web_search_max_results)
             if evidence:
                 writer(BusinessEvent("sources", {"sources": [{key: value for key, value in item.items()
-                    if key not in {"summary", "official"}} for item in evidence]}))
+                    if key != "summary"} for item in evidence]}))
                 # 来源标识由服务端固定输出，不能依赖模型是否遵守标题要求。
                 writer(BusinessEvent("answer_delta", {"content": "联网检索参考\n"}))
             writer(BusinessEvent("status", {"stage": "answer", "message": "正在整理回复"}))

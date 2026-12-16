@@ -34,15 +34,9 @@ def public_url(value: object) -> str | None:
         return None
 
 
-def official(url: str, domains: list[str]) -> bool:
-    # 按域名边界匹配受信配置，不能把 shmetro.com.example.org 当成官方子域名。
-    host = urlsplit(url).hostname or ""
-    return any(host == domain or host.endswith("." + domain) for domain in domains)
-
-
 class WebSearchProvider(Protocol):
-    # 保持搜索供应商可替换；查询预算、改写次数和证据排序由图层统一控制。
-    async def search(self, query: str, *, freshness: str, domains: list[str], count: int) -> list[dict]: ...
+    # 保持搜索供应商可替换；查询预算、改写次数和证据筛选由图层统一控制。
+    async def search(self, query: str, *, freshness: str, count: int) -> list[dict]: ...
 
 
 class BochaSearchProvider:
@@ -50,10 +44,8 @@ class BochaSearchProvider:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
 
-    async def search(self, query: str, *, freshness: str = "noLimit", domains: list[str] = (), count: int = 5) -> list[dict]:
+    async def search(self, query: str, *, freshness: str = "noLimit", count: int = 5) -> list[dict]:
         payload = {"query": query, "freshness": freshness, "summary": True, "count": count}
-        if domains:
-            payload["include"] = "|".join(domains)
         try:
             async with self.client.stream("POST", "/v1/web-search", json=payload) as response:
                 response.raise_for_status()

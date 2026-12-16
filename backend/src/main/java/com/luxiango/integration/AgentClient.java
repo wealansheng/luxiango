@@ -1,6 +1,6 @@
 package com.luxiango.integration;
 
-import com.luxiango.common.ChatProperties;
+import com.luxiango.config.ChatProperties;
 import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,12 +22,17 @@ public class AgentClient {
     }
 
     public HttpResponse<InputStream> open(byte[] body) throws IOException, InterruptedException {
+        return open(body,java.util.UUID.randomUUID().toString());
+    }
+
+    public HttpResponse<InputStream> open(byte[] body,String requestId) throws IOException, InterruptedException {
         // 请求头等待与流接收分开控制；收到响应头后由控制器执行整轮和空闲超时检查。
         var request = HttpRequest.newBuilder(URI.create(properties.agentBaseUrl().replaceAll("/+$", "")
                         + "/internal/v1/chat/stream"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .header("Authorization", "Bearer " + properties.agentApiToken())
+                .header("X-Request-ID",requestId)
                 .timeout(properties.headersTimeout())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         // 不聚合完整响应体，保证模型增量和业务事件能及时抵达小程序。

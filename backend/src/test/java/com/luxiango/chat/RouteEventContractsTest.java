@@ -2,7 +2,8 @@ package com.luxiango.chat;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import com.luxiango.common.ChatProperties;
+import com.luxiango.config.ChatProperties;
+import com.luxiango.service.impl.ChatServiceImpl;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.io.ByteArrayInputStream;
@@ -49,7 +50,7 @@ class RouteEventContractsTest {
         var properties = new ChatProperties("http://unused", "fixture", 65536, 40, 8000, 16000, 1,
             Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(1));
         try (var readers = Executors.newVirtualThreadPerTaskExecutor()) {
-            var controller = new ChatController(null, json, properties, readers);
+            var controller = new ChatServiceImpl(null, json, properties, readers, null, null);
             for (boolean invalid : new boolean[]{false, true}) {
                 var data = invalid ? route.replace("31.228825", "100") : route;
                 var body = "event: route\ndata: " + data.replace("\n", "") + "\n\nevent: done\ndata: {}\n\n";

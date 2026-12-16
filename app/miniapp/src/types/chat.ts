@@ -17,7 +17,7 @@ export interface RouteData {
   preference: 'recommended' | 'fewer_transfers' | 'less_walking' | 'fastest';
   duration_seconds: number; walking_distance_meters: number | null; transfers: number; lines: string[];
 }
-export interface ChatRequest { messages: Message[]; message: string; resume_token?: string; human_input?: HumanSubmission }
+export interface ChatRequest { messages: Message[]; message: string; resume_token?: string; human_input?: HumanSubmission; conversation_id?: string; client_message_id?: string; client_request_id?: string }
 export type ChatEvent =
   | { type: 'answer_delta'; content: string }
   | { type: 'status'; stage: 'web_search' | 'answer'; message: string }

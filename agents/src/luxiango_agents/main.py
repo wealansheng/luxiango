@@ -22,6 +22,7 @@ from .providers.tencent import TencentMapProvider
 from .schemas import ChatRequest
 from .tools import create_tools
 from .usage import UsageMiddleware
+from .usage_reporter import RedisUsageReporter
 
 logger = logging.getLogger("luxiango.agents")
 
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
     # 支持注入配置和图，离线测试可替换外部能力而不触发真实模型或搜索调用。
     settings = settings or Settings()
     semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
+    reporter = RedisUsageReporter(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -92,9 +94,10 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                 app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client), map_provider,
                     settings.tencent_map_budget_seconds), settings, web_provider)
             yield
+            await reporter.close()
 
     app = FastAPI(title="Luxiango Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.add_middleware(UsageMiddleware)
+    app.add_middleware(UsageMiddleware, reporter=reporter, model_name=settings.model_name)
 
     @app.get("/health/live")
     async def live():
@@ -113,7 +116,8 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
                 "code": "NOT_READY", "message": "联网搜索已启用，请配置博查服务端密钥。"})
         if not settings.agent_api_token.get_secret_value() or not getattr(app.state, "graph", None):
             return failure(503, "NOT_READY", "请配置内部凭据及模型服务。")
-        return {"status": "ok", "web_search": search, "tencent_map": maps}
+        return {"status": "ok", "model_configured": bool(settings.model_api_key.get_secret_value()),
+                "web_search": search, "tencent_map": maps, "usage_reporting": await reporter.health()}
 
     @app.post("/internal/v1/chat/stream")
     async def chat(request: Request):
@@ -124,6 +128,7 @@ def create_app(settings: Settings | None = None, graph=None) -> FastAPI:
         # 使用恒定时间比较内部凭据；该接口不供小程序直接调用。
         if not hmac.compare_digest(supplied.encode(), f"Bearer {secret}".encode()):
             return failure(401, "UNAUTHORIZED", "内部凭据无效。")
+        request.scope["luxiango_usage_authorized"] = True
         # 分块累计请求体，同时控制无 Content-Length 请求的实际大小。
         body = bytearray()
         async for chunk in request.stream():

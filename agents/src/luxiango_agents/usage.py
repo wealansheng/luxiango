@@ -1,5 +1,7 @@
 """聊天请求级用量中间件：聚合模型 token 和实际联网搜索次数，仅在控制台输出。"""
 import json
+import asyncio
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
@@ -13,12 +15,16 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 class RequestUsage:
     total_token: int = 0
     search_count: int = 0
+    token_reported: bool = False
+    missing_token_runs: set[str] = field(default_factory=set, repr=False)
     _runs: dict[str, int] = field(default_factory=dict, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False)
 
     def add_tokens(self, run_id, total: int) -> None:
         # 同一次模型运行的重复回调不重复累计；若收到更新的累计值，只补记差额。
         with self._lock:
+            self.token_reported = True
+            self.missing_token_runs.discard(str(run_id))
             key = str(run_id)
             previous = self._runs.get(key, 0)
             self.total_token += max(0, total - previous)
@@ -70,6 +76,16 @@ def model_tokens(response: LLMResult) -> int | None:
 
 
 class TokenUsageCallback(AsyncCallbackHandler):
+    async def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs) -> None:
+        usage = current_usage.get()
+        if usage is not None:
+            usage.missing_token_runs.add(str(run_id))
+
+    async def on_llm_start(self, serialized, prompts, *, run_id, **kwargs) -> None:
+        usage = current_usage.get()
+        if usage is not None:
+            usage.missing_token_runs.add(str(run_id))
+
     async def on_llm_end(self, response: LLMResult, *, run_id, **kwargs) -> None:
         usage = current_usage.get()
         if usage is not None:
@@ -94,8 +110,9 @@ def record_search() -> None:
 
 
 class UsageMiddleware:
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp, reporter=None, model_name: str = ""):
         self.app = app
+        self.reporter, self.model_name = reporter, model_name
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope.get("method") != "POST" or scope.get("path") != "/internal/v1/chat/stream":
@@ -103,9 +120,28 @@ class UsageMiddleware:
             return
         usage = RequestUsage()
         context = current_usage.set(usage)
+        completed = False
+
+        async def tracked_send(message):
+            nonlocal completed
+            if message.get("type") == "http.response.body" and b"event: done\n" in message.get("body", b""):
+                completed = True
+            await send(message)
+
         try:
             # 纯 ASGI 包装会等到 SSE 响应体和后台清理结束，不在返回响应头时提前统计。
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, tracked_send)
         finally:
             current_usage.reset(context)
             print(json.dumps(usage.snapshot()), flush=True)
+            headers = dict(scope.get("headers", []))
+            request_id = headers.get(b"x-request-id", b"").decode("ascii", errors="ignore")
+            if self.reporter is not None and scope.get("luxiango_usage_authorized") and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id):
+                report = {**usage.snapshot(), "token_reported": usage.token_reported,
+                          "model": self.model_name[:120], "partial": not completed or bool(usage.missing_token_runs)}
+                # Shield the short report on disconnect so the gateway can reconcile consumed usage.
+                task = asyncio.create_task(self.reporter.report(request_id, report))
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task

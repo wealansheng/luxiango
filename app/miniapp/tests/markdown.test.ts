@@ -1,124 +1,127 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseInline, parseMarkdown } from '../src/markdown/parse';
+import { parseMarkdown } from '../src/markdown/parse';
+import type { MarkdownDocument, RichElement, RichNode } from '../src/markdown/parse';
+import { ChatSession } from '../src/api/session';
+import type { ChatRequest, StreamCallbacks } from '../src/types/chat';
 
-test('inline formatting covers bold, italic, strike, code and links', () => {
-  const spans = parseInline('**粗体** 与 *斜体*、~~删除~~、`code`、[链接](https://example.com/a)');
-  assert.deepEqual(spans, [
-    { text: '粗体', bold: true },
-    { text: ' 与 ' },
-    { text: '斜体', italic: true },
-    { text: '、' },
-    { text: '删除', strike: true },
-    { text: '、' },
-    { text: 'code', code: true },
-    { text: '、' },
-    { text: '链接', href: 'https://example.com/a' },
-  ]);
-});
-
-test('nested emphasis, escapes and snake_case stay readable', () => {
-  assert.deepEqual(parseInline('**粗体中的 *斜体* 和 `代码`**'), [
-    { text: '粗体中的 ', bold: true },
-    { text: '斜体', bold: true, italic: true },
-    { text: ' 和 ', bold: true },
-    { text: '代码', bold: true, code: true },
-  ]);
-  assert.deepEqual(parseInline('***两者***'), [{ text: '两者', bold: true, italic: true }]);
-  assert.deepEqual(parseInline('**粗体 *斜体***'), [
-    { text: '粗体 ', bold: true },
-    { text: '斜体', bold: true, italic: true },
-  ]);
-  assert.deepEqual(parseInline('*斜体 **粗体***'), [
-    { text: '斜体 ', italic: true },
-    { text: '粗体', bold: true, italic: true },
-  ]);
-  assert.deepEqual(parseInline('snake_case_name'), [{ text: 'snake_case_name' }]);
-  assert.deepEqual(parseInline('\\*不斜体\\* 与 `**不粗体**`'), [{ text: '*不斜体* 与 ' }, { text: '**不粗体**', code: true }]);
-});
-
-test('lists keep order, task markers and nesting depth', () => {
-  const blocks = parseMarkdown('- 第一项\n- 第二项\n  1. 子项\n  2. 子项二\n- [x] 已完成\n- [ ] 待办\n\n3. 第三项');
-  const first = blocks[0];
-  assert.equal(first.type, 'list');
-  if (first.type !== 'list') return;
-  assert.deepEqual(first.items.map(item => item.marker), ['•', '•', '1.', '2.', '☑', '☐']);
-  assert.deepEqual(first.items.map(item => item.depth), [0, 0, 1, 1, 0, 0]);
-  assert.deepEqual(first.items.map(item => item.spans.map(span => span.text).join('')), ['第一项', '第二项', '子项', '子项二', '已完成', '待办']);
-  const second = blocks[1];
-  assert.equal(second.type, 'list');
-  if (second.type !== 'list') return;
-  assert.equal(second.items[0].marker, '3.');
-});
-
-test('code blocks preserve content, language and tolerate a missing closing fence', () => {
-  const blocks = parseMarkdown('说明：\n\n```ts\nconst a = 1;\nconsole.log(a);\n```\n\n结尾');
-  assert.equal(blocks.length, 3);
-  assert.deepEqual(blocks[1], { type: 'code', language: 'ts', code: 'const a = 1;\nconsole.log(a);' });
-  assert.deepEqual(parseMarkdown('```js\nconst a = 1'), [{ type: 'code', language: 'js', code: 'const a = 1' }]);
-  assert.deepEqual(parseMarkdown('```\n未闭合'), [{ type: 'code', language: '', code: '未闭合' }]);
-});
-
-test('streaming prefixes can be rendered at every character', () => {
-  const answer = '## 路线\n\n从**人民广场**出发：\n\n1. 乘坐地铁2号线\n2. 在虹桥火车站下车\n\n```text\n2号线 → 虹桥火车站\n```\n\n> 请以实际运营为准\n\n| 线路 | 方向 |\n| :--- | ---: |\n| 71路 | 申昆路 |\n\n---\n\n访问 https://example.com/path。';
-  for (let end = 0; end <= answer.length; end++) {
-    const blocks = parseMarkdown(answer.slice(0, end));
-    assert.doesNotThrow(() => JSON.stringify(blocks));
-    assert.ok(blocks.every(block => typeof block.type === 'string'));
+function nodeText(node: RichNode): string {
+  return node.type === 'text' ? node.text : node.name === 'br' ? '\n' : node.children.map(nodeText).join('');
+}
+function elements(document: MarkdownDocument): RichElement[] {
+  const output: RichElement[] = [];
+  function visit(node: RichNode) {
+    if (node.type === 'text') return;
+    output.push(node);
+    node.children.forEach(visit);
   }
-  const partial = parseMarkdown('从**人民');
-  assert.equal(partial[0].type, 'paragraph');
-  if (partial[0].type === 'paragraph') assert.equal(partial[0].spans.map(span => span.text).join(''), '从**人民');
-  const bold = parseMarkdown('从**人民广场**出发');
-  assert.equal(bold[0].type, 'paragraph');
-  if (bold[0].type === 'paragraph') assert.deepEqual(bold[0].spans[1], { text: '人民广场', bold: true });
+  document.blocks.forEach(block => { if (block.type !== 'code') block.nodes.forEach(visit); });
+  return output;
+}
+function text(document: MarkdownDocument): string {
+  return document.blocks.map(block => block.type === 'code' ? block.code : block.nodes.map(nodeText).join('')).join('\n');
+}
 
-  const final = parseMarkdown(answer);
-  assert.deepEqual(final.map(block => block.type), ['heading', 'paragraph', 'list', 'code', 'quote', 'table', 'divider', 'paragraph']);
-  const table = final[5];
-  if (table.type === 'table') {
-    assert.deepEqual(table.align, ['left', 'right']);
-    assert.deepEqual(table.rows[0].map(cell => cell[0].text), ['71路', '申昆路']);
-  }
-  const link = final[7];
-  if (link.type === 'paragraph') {
-    assert.equal(link.spans.find(span => span.href)?.href, 'https://example.com/path');
-  }
+test('CommonMark handles nested emphasis, adjacent formatting, escaped markers and inline code', () => {
+  const document = parseMarkdown('**粗体中的 *斜体* 和 `代码`**；***两者***；\\*原样\\*；snake_case_name；~~删除~~');
+  const nodes = elements(document);
+  const bold = nodes.find(node => node.name === 'strong' && nodeText(node).startsWith('粗体中的'))!;
+  assert.ok(bold.children.some(child => child.type === 'node' && child.name === 'em'));
+  assert.ok(bold.children.some(child => child.type === 'node' && child.name === 'code'));
+  assert.ok(nodes.some(node => node.name === 's' && nodeText(node) === '删除'));
+  assert.ok(nodes.some(node => node.name === 'strong' && nodeText(node) === '两者'));
+  assert.match(text(document), /\*原样\*；snake_case_name/);
 });
 
-test('unsafe links and raw HTML never become executable markup', () => {
-  const spans = parseInline('[危险](javascript:alert(1)) <script>alert(1)</script> ![图](data:text/html,x)');
-  assert.ok(spans.every(span => !span.href));
-  assert.equal(spans.map(span => span.text).join(''), '危险 <script>alert(1)</script> 图');
-  assert.deepEqual(parseInline('[站点](<https://example.com/a> "标题")'), [{ text: '站点', href: 'https://example.com/a' }]);
+test('nested lists keep parent-child structure and non-default ordered starts', () => {
+  const document = parseMarkdown('3. 第一项\n   - 子项\n     1. 孙项\n   - 子项二\n4. 第二项');
+  const nodes = elements(document);
+  const ordered = nodes.find(node => node.name === 'ol')!;
+  assert.equal(ordered.attrs.start, '3');
+  const parent = ordered.children.find(node => node.type === 'node' && node.name === 'li') as RichElement;
+  const nested = parent.children.find(node => node.type === 'node' && node.name === 'ul') as RichElement;
+  assert.ok(nested);
+  assert.ok(nodes.filter(node => node.name === 'ol').length === 2);
+  assert.match(nodeText(parent), /第一项.*子项.*孙项/s);
+  assert.match(text(document), /第二项/);
 });
 
-test('headings, quotes, dividers, setext and hard line breaks', () => {
-  const blocks = parseMarkdown('# 一级标题 ##\n\n二级\n---\n\n> 提示 **注意**\n> 第二行\n\n***\n\n第一行\n第二行');
-  assert.deepEqual(blocks.map(block => block.type), ['heading', 'heading', 'quote', 'divider', 'paragraph']);
-  const heading = blocks[0];
-  if (heading.type === 'heading') assert.equal(heading.level, 1);
-  if (heading.type === 'heading') assert.equal(heading.spans[0].text, '一级标题');
-  const quote = blocks[2];
-  if (quote.type === 'quote') {
-    assert.equal(quote.spans.map(span => span.text).join(''), '提示 注意\n第二行');
-    assert.deepEqual(quote.spans[1], { text: '注意', bold: true });
-  }
-  const paragraph = blocks[4];
-  if (paragraph.type === 'paragraph') assert.equal(paragraph.spans[0].text, '第一行\n第二行');
+test('quotes preserve headings, paragraphs and nested lists rather than flattening them', () => {
+  const document = parseMarkdown('> ## 注意事项\n>\n> 第一段 **说明**\n>\n> - 检查站名\n>   - 核对方向\n\n后续正文');
+  const quote = elements(document).find(node => node.name === 'blockquote')!;
+  assert.ok(quote.children.some(node => node.type === 'node' && node.name === 'h2'));
+  assert.ok(quote.children.some(node => node.type === 'node' && node.name === 'ul'));
+  assert.match(nodeText(quote), /注意事项.*检查站名.*核对方向/s);
+  assert.match(text(document), /后续正文/);
 });
 
-test('table cells keep escaped pipes and inline formatting', () => {
-  const blocks = parseMarkdown('| 站点 | 说明 |\n| :---: | --- |\n| A \\| B | **可换乘** |');
-  assert.equal(blocks.length, 1);
-  const table = blocks[0];
+test('fenced, unclosed, indented and nested code preserve whitespace and literal markup', () => {
+  const source = '```ts\n  const x = "**原样**";\n\n    console.log(x);\n```';
+  assert.deepEqual(parseMarkdown(source).blocks[0], { type: 'code', language: 'ts', code: '  const x = "**原样**";\n\n    console.log(x);' });
+  assert.deepEqual(parseMarkdown('```js\nconst x = 1').blocks[0], { type: 'code', language: 'js', code: 'const x = 1' });
+  assert.deepEqual(parseMarkdown('    <script>literal</script>').blocks[0], { type: 'code', language: '', code: '<script>literal</script>' });
+  const nested = elements(parseMarkdown('> ```js\n> const x = 1;\n> ```'));
+  assert.ok(nested.some(node => node.name === 'pre' && nodeText(node) === 'const x = 1;'));
+});
+
+test('tables keep consistent columns, alignment and escaped pipes for horizontal scrolling', () => {
+  const table = parseMarkdown('| 站点 | 备注 | 耗时 |\n| :--- | :---: | ---: |\n| A \\| B | **可换乘** | `10` |').blocks[0];
+  assert.equal(table.type, 'table');
   if (table.type !== 'table') return;
-  assert.deepEqual(table.align, ['center', 'left']);
-  assert.equal(table.rows[0][0][0].text, 'A | B');
-  assert.deepEqual(table.rows[0][1][0], { text: '可换乘', bold: true });
+  assert.equal(table.width, 444);
+  const nodes = elements({ blocks: [table], links: [] });
+  const cells = nodes.filter(node => node.name === 'td');
+  assert.equal(nodeText(cells[0]), 'A | B');
+  assert.match(cells[1].attrs.style, /text-align:center/);
+  assert.match(cells[2].attrs.style, /text-align:right/);
+  assert.ok(cells[1].children.some(node => node.type === 'node' && node.name === 'strong'));
 });
 
-test('empty and whitespace-only input renders no blocks', () => {
-  assert.deepEqual(parseMarkdown(''), []);
-  assert.deepEqual(parseMarkdown('  \n\n '), []);
+test('entities decode once, setext headings and line breaks retain their meaning', () => {
+  const document = parseMarkdown('标题\n===\n\n&#x4E2D;&#25991; &amp; &lt;tag&gt;\n第二行  \n第三行\n\n---');
+  assert.ok(elements(document).some(node => node.name === 'h1'));
+  assert.ok(elements(document).some(node => node.name === 'hr'));
+  assert.match(text(document), /中文 & <tag>\n第二行\n第三行/);
+});
+
+test('reference links resolve through definitions, preserve formatting and deduplicate destinations', () => {
+  const document = parseMarkdown('[**运营方**][notice] 与 [查看公告](https://example.com/a)\n\n[notice]: https://example.com/a "官方公告"');
+  assert.deepEqual(document.links, [{ href: 'https://example.com/a', label: '运营方' }]);
+  assert.ok(elements(document).some(node => node.name === 'strong' && nodeText(node) === '运营方'));
+  assert.deepEqual(parseMarkdown('访问 https://example.com/path。').links, [{ href: 'https://example.com/path', label: 'https://example.com/path' }]);
+});
+
+test('unsafe URLs, HTML, image URLs and injected attributes cannot create executable or tracking nodes', () => {
+  const document = parseMarkdown('<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[危险](javascript:alert(1)) [本机](http://127.0.0.1/x) ![地图](https://example.com/tracker.png)');
+  assert.deepEqual(document.links, []);
+  assert.ok(elements(document).every(node => !['script', 'iframe', 'img', 'a', 'input'].includes(node.name)));
+  assert.ok(elements(document).every(node => Object.keys(node.attrs).every(key => key === 'style' || key === 'start')));
+  assert.match(text(document), /<script>/);
+  assert.match(text(document), /地图/);
+});
+
+test('task markers stay textual and all streaming prefixes remain renderable', () => {
+  assert.match(text(parseMarkdown('- [x] 已完成\n- [ ] 待办')), /☑ 已完成.*☐ 待办/s);
+  const source = '## 路线\n\n从**人民广场**出发\n\n1. 乘坐地铁\n   - 核对方向\n\n```text\n虹桥火车站\n```\n\n| 线路 | 时长 |\n| --- | --- |\n| 2号线 | 30分钟 |\n\n[公告](https://example.com/a)';
+  for (let end = 0; end <= source.length; end++) {
+    const document = parseMarkdown(source.slice(0, end));
+    assert.doesNotThrow(() => JSON.stringify(document));
+    assert.ok(document.blocks.every(block => ['rich', 'code', 'table'].includes(block.type)));
+  }
+  assert.match(text(parseMarkdown('从**人民')), /从\*\*人民/);
+  assert.ok(elements(parseMarkdown('从**人民广场**出发')).some(node => node.name === 'strong' && nodeText(node) === '人民广场'));
+});
+
+test('rendering does not replace the original Markdown in session history', () => {
+  const requests: ChatRequest[] = [], handlers: StreamCallbacks[] = [];
+  const session = new ChatSession((request, callbacks) => { requests.push(request); handlers.push(callbacks); return { abort() {} }; });
+  session.send('如何出行');
+  handlers[0].onEvent({ type: 'answer_delta', content: '**乘坐' });
+  parseMarkdown(session.turns[0].assistant);
+  handlers[0].onEvent({ type: 'answer_delta', content: '地铁**\n\n1. 上车' });
+  parseMarkdown(session.turns[0].assistant);
+  handlers[0].onEvent({ type: 'done' });
+  session.send('继续');
+  assert.equal(requests[1].messages[1].content, '**乘坐地铁**\n\n1. 上车');
+  assert.deepEqual(parseMarkdown(' \n\n'), { blocks: [], links: [] });
 });

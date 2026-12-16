@@ -1,4 +1,4 @@
-package com.luxiango.common;
+package com.luxiango.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.time.Duration;

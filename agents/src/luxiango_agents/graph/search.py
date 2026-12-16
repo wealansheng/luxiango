@@ -2,9 +2,6 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-from ..providers.web import official
-
-
 def capability_hint(text: str) -> str | None:
     # 仅识别明确的能力关键词；复杂语义和混合任务仍由模型工具参数与图校验协作处理。
     if re.search(r"跨城|高铁|动车|火车票|飞机|航班|长途|城际|列车", text):
@@ -50,12 +47,12 @@ def fallback_request(call: dict, args: dict, result: dict) -> dict:
             "message": result.get("message", "暂时未查到相关信息。")}
 
 
-def evidence_selection(items: list[dict], request: dict, domains: list[str], limit: int) -> list[dict]:
-    # 相关性沿用搜索 API 的结果顺序，优先官方域名；链接去重时保留首次出现的证据。
+def evidence_selection(items: list[dict], request: dict, limit: int) -> list[dict]:
+    # 沿用搜索 API 的相关性顺序，不按预设网站筛选或重排；同一链接保留首次结果。
     unique = {}
     for item in items:
-        unique.setdefault(item["url"], {**item, "official": official(item["url"], domains)})
-    values = sorted(unique.values(), key=lambda item: (not item["official"],))
+        unique.setdefault(item["url"], item)
+    values = list(unique.values())
     if request["topic"] == "disruption":
         # 停运信息要求最近七天内有明确发布时间，检索时间不能代替发布时间。
         cutoff = datetime.now(timezone.utc) - timedelta(days=7)

@@ -1,5 +1,7 @@
 import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, Source, StreamHandle } from '../types/chat';
 import { cardFor, humanSummary, submittedValues, validateValues } from './human';
+import { uuid } from './ids';
+import type { ConversationDetail } from './conversations';
 
 export interface Turn {
   id: number;
@@ -11,12 +13,14 @@ export interface Turn {
   resumeToken?: string;
   humanSubmission?: HumanSubmission;
   stage: string;
+  clientMessageId?: string;
   sources: Source[];
   route?: RouteData;
 }
 
 /** Page-local history and opaque resume capabilities; failed turns stay out of prompts. */
 export class ChatSession {
+  conversationId = '';
   turns: Turn[] = [];
   busy = false;
   waitingFields: string[] = [];
@@ -76,6 +80,20 @@ export class ChatSession {
     this.waitingFields = [];
     this.humanInput = null;
     this.humanError = '';
+    this.conversationId = '';
+  }
+
+  restore(detail: ConversationDetail): void {
+    this.reset(); this.conversationId = detail.conversation.id;
+    this.turns = detail.turns.map((saved, index) => ({ id: index + 1, clientMessageId: saved.client_message_id, user: saved.user_text, assistant: saved.assistant_text,
+      status: ['complete','waiting_input'].includes(saved.status) ? 'complete' : 'failed', error: saved.error_message || (saved.status === 'streaming' ? '这条回复仍在执行，请稍后刷新。' : ''), history: [], stage: '',
+      sources: saved.artifacts.sources?.sources || [], route: saved.artifacts.route }));
+    this.sequence = this.turns.length;
+    if ('resume_token' in detail.pending_input && detail.pending_input.resume_token) {
+      this.humanInput = detail.pending_input as HumanRequest; this.pendingResumeToken = this.humanInput.resume_token; this.waitingFields = [...this.humanInput.fields];
+      const last = this.turns[this.turns.length - 1]; const saved = detail.turns[detail.turns.length - 1];
+      if (last?.status === 'failed' && saved?.human_submission) { last.resumeToken = this.humanInput.resume_token; last.humanSubmission = saved.human_submission; }
+    }
   }
 
   dispose(): void {
@@ -120,7 +138,9 @@ export class ChatSession {
       }
     };
     try {
-      this.handle = this.transport({ messages: turn.history, message: turn.user,
+      if (this.conversationId && !turn.clientMessageId) turn.clientMessageId = uuid();
+      this.handle = this.transport({ messages: this.conversationId ? [] : turn.history, message: turn.user,
+        ...(this.conversationId ? { conversation_id: this.conversationId, client_message_id: turn.clientMessageId, client_request_id: uuid() } : {}),
         ...(turn.resumeToken ? { resume_token: turn.resumeToken } : {}),
         ...(turn.humanSubmission ? { human_input: turn.humanSubmission } : {}) }, {
         onEvent: event => {

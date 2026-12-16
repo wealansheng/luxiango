@@ -17,3 +17,6 @@ Invoke-Check 'app\miniapp' { & npm test }
 Invoke-Check 'app\miniapp' { & npm run typecheck }
 Invoke-Check 'app\miniapp' { & npm run build:h5 }
 Invoke-Check 'app\miniapp' { & npm run build:mp-weixin }
+Invoke-Check 'app\admin' { & npm test }
+Invoke-Check 'app\admin' { & npm run typecheck }
+Invoke-Check 'app\admin' { & npm run build }

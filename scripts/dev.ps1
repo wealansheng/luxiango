@@ -1,11 +1,11 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('miniapp', 'backend', 'agents', 'chelaile')]
+    [ValidateSet('miniapp', 'admin', 'backend', 'agents', 'chelaile')]
     [string]$Service
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$folders = @{ miniapp='app\miniapp'; backend='backend'; agents='agents'; chelaile='chelaile-api-server' }
+$folders = @{ miniapp='app\miniapp'; admin='app\admin'; backend='backend'; agents='agents'; chelaile='chelaile-api-server' }
 $serviceRoot = Join-Path $repoRoot $folders[$Service]
 $envPath = Join-Path $serviceRoot '.env'
 
@@ -28,6 +28,7 @@ Push-Location -LiteralPath $serviceRoot
 try {
     switch ($Service) {
         miniapp { & npm run dev:h5 }
+        admin { & npm run dev }
         backend {
             Add-Type -AssemblyName System.IO.Compression
             Add-Type -AssemblyName System.IO.Compression.FileSystem

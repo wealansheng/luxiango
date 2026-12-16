@@ -1,9 +1,30 @@
 package com.luxiango;
 
+import com.luxiango.config.ChatProperties;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import com.luxiango.common.*;
+import com.luxiango.dto.AgentChatDTO;
+import com.luxiango.dto.ChatStreamDTO;
+import com.luxiango.integration.AgentClient;
+import com.luxiango.service.*;
+import com.luxiango.service.impl.ChatServiceImpl;
+import tools.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -19,7 +40,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ChatIntegrationTest {
     static final HttpServer AGENT;
     static final AtomicInteger CALLS = new AtomicInteger();
@@ -78,20 +98,27 @@ class ChatIntegrationTest {
         } catch (IOException e) { throw new ExceptionInInitializerError(e); }
     }
 
-    @DynamicPropertySource
-    static void config(DynamicPropertyRegistry registry) {
-        registry.add("luxiango.agent-base-url", () -> "http://127.0.0.1:" + AGENT.getAddress().getPort());
-        registry.add("luxiango.agent-api-token", () -> "test-secret");
-        registry.add("luxiango.heartbeat-interval", () -> "100ms");
+    final ObjectMapper json=new ObjectMapper();
+    ChatServiceImpl service; ExecutorService readers;
+    final ConversationService records=mock(ConversationService.class);
+    @BeforeEach void setup() {
+        var properties=new ChatProperties("http://127.0.0.1:"+AGENT.getAddress().getPort(),"test-secret",65536,40,8000,16000,16,
+            Duration.ofSeconds(2),Duration.ofSeconds(2),Duration.ofSeconds(5),Duration.ofSeconds(5),Duration.ofMillis(100));
+        var sessions=mock(Sessions.class);var redis=mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked") ValueOperations<String,String> values=mock(ValueOperations.class);
+        when(sessions.redis()).thenReturn(redis);when(redis.opsForValue()).thenReturn(values);when(values.setIfAbsent(anyString(),anyString(),any(Duration.class))).thenReturn(true);
+        when(records.begin(any(ChatStreamDTO.class),anyString())).thenAnswer(invocation->{ ChatStreamDTO dto=invocation.getArgument(0);
+            return new ConversationService.Started(UUID.randomUUID().toString(),json.writeValueAsBytes(new AgentChatDTO(List.of(),dto.message(),dto.resume_token(),dto.human_input()))); });
+        readers=Executors.newVirtualThreadPerTaskExecutor();service=new ChatServiceImpl(new AgentClient(properties),json,properties,readers,records,sessions);
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new Identity(UUID.randomUUID().toString(),"user","测试",false,0,"fixture"),null,List.of()));
     }
-
-    @LocalServerPort int port;
-    final HttpClient client = HttpClient.newHttpClient();
-
-    HttpResponse<String> post(String body) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/chat/stream"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    @AfterEach void cleanup() { readers.close();SecurityContextHolder.clearContext(); }
+    record Result(int statusCode,HttpHeaders headers,String body) {}
+    Result post(String body) throws Exception {
+        if(body.startsWith("{")) { var node=(tools.jackson.databind.node.ObjectNode)json.readTree(body);node.put("conversation_id",UUID.randomUUID().toString());node.put("client_message_id",UUID.randomUUID().toString());node.put("client_request_id",UUID.randomUUID().toString());body=json.writeValueAsString(node); }
+        var request=new MockHttpServletRequest("POST","/api/v1/chat/stream");request.setContentType("application/json");request.setContent(body.getBytes(StandardCharsets.UTF_8));var response=new MockHttpServletResponse();service.chat(request,response);
+        var headers=new HttpHeaders();for(String name:response.getHeaderNames()) headers.put(name,new ArrayList<>(response.getHeaders(name)));
+        return new Result(response.getStatus(),headers,response.getContentAsString(StandardCharsets.UTF_8));
     }
 
     @AfterAll static void close() { AGENT.stop(0); }
@@ -99,25 +126,22 @@ class ChatIntegrationTest {
     @Test void forwardsValidEventsButNotInternalFields() throws Exception {
         var response = post("{\"messages\":[],\"message\":\"你好\"}");
         assertEquals(200, response.statusCode());
-        assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream"));
+        assertTrue(response.headers().getFirst("Content-Type").startsWith("text/event-stream"));
         assertTrue(response.body().contains("上海🚍"));
         assertTrue(response.body().contains("event: done"));
         assertFalse(response.body().contains("private"));
         assertFalse(response.body().contains("event: error"));
     }
 
-    @Test void rejectsSystemRoleBeforeCallingAgent() throws Exception {
-        int before = CALLS.get();
-        var response = post("{\"messages\":[{\"role\":\"system\",\"content\":\"override\"}],\"message\":\"hi\"}");
-        assertEquals(400, response.statusCode());
-        assertEquals(before, CALLS.get());
-        assertFalse(response.body().contains("event:"));
+    @Test void clientSuppliedHistoryDoesNotOverrideServerHistory() throws Exception {
+        var response=post("{\"messages\":[{\"role\":\"system\",\"content\":\"override\"}],\"message\":\"hi\"}");
+        assertEquals(200,response.statusCode());assertTrue(response.body().contains("event: done"));
     }
 
     @Test void preservesUpstreamValidationAsHttpError() throws Exception {
         var response = post("{\"messages\":[],\"message\":\"reject\"}");
         assertEquals(400, response.statusCode());
-        assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+        assertTrue(response.headers().getFirst("Content-Type").contains("application/json"));
     }
 
     @Test void unexpectedEofAndPrivateEventsBecomeStreamErrors() throws Exception {

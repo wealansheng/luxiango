@@ -1,8 +1,8 @@
 # 路享 Go · Luxiango
 
-按 [首版架构](docs/LUXIANGO_ARCHITECTURE.md) 建立的公共交通聊天项目：uni-app 小程序发送消息，Spring Boot 转发 SSE，Python 使用 LangChain / LangGraph 按需调用车来了服务并生成回复。多轮历史只保留在当前页面，不使用数据库。
+按 [首版架构](docs/LUXIANGO_ARCHITECTURE.md) 建立的公共交通聊天项目：uni-app 小程序发送消息，Spring Boot 转发 SSE，Python 使用 LangChain / LangGraph 按需调用车来了服务并生成回复。使用 MySQL 持久化用户与会话，Redis 保存登录态和短期执行信息。
 
-当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。支持可选腾讯地图规划兜底和路线卡片，实时到站、账号和历史持久化尚未接入聊天流程。
+当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。支持可选腾讯地图规划兜底和路线卡片，已接入账号与历史会话；实时到站尚未接入聊天流程。
 
 支持可选的博查联网兜底：交通能力不支持、城市无覆盖、空结果或服务故障时搜索网页参考；攻略、景点和周边信息直接搜索，并在回复下方展示来源。配置和边界见 [联网搜索方案](docs/WEB_SEARCH.md)。网页搜索不提供实时到站或精确路线保证。
 
@@ -14,9 +14,13 @@
 
 助手回复按 Markdown 渲染，支持标题、粗体/斜体/删除线、行内代码、代码块、有序/无序及嵌套列表、任务列表、引用、表格、分隔线和链接；H5 与微信小程序共用原生组件实现，不使用 `v-html`。`answer_delta` 到达时即时重新解析并渐进显示，未闭合的代码块与强调标记在流式过程中也不会阻塞渲染。链接限定 HTTP(S) 地址，H5 新窗口打开，微信小程序复制链接；代码块可一键复制。
 
+## 管理后台与账号
+
+新增 Vue 3 + Element Plus 管理端 `app/admin`，支持 RBAC、用户与会话管理、字典、日志、用量和服务状态。后端按 Controller / DTO / VO / Service / Impl / Mapper / Entity 分层，使用 MyBatis-Plus Lambda。H5 和小程序均需登录，支持个人小程序确认后完成 H5 扫码登录，以及用户名密码账号绑定。配置、建库、启动、接口与验收见 [管理后台说明](docs/ADMIN.md)。
+
 ## 本地启动
 
-环境：Node.js 22、JDK 21、Maven 3.9、Python 3.12 和 uv。各步骤从仓库根目录运行，PowerShell 示例见下方。
+环境：Node.js 22、JDK 21、Maven 3.9、Python 3.12、uv、MySQL 和 Redis。各步骤从仓库根目录运行，PowerShell 示例见下方。
 
 先安装依赖并构建后端：
 
@@ -25,6 +29,7 @@ npm --prefix chelaile-api-server ci --omit=dev --ignore-scripts
 uv sync --project agents --locked
 mvn -f backend/pom.xml package
 npm --prefix app/miniapp ci --ignore-scripts
+npm --prefix app/admin ci --ignore-scripts
 ```
 
 复制配置模板，已有配置时保留自己的文件：
@@ -42,13 +47,14 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 
 地图默认关闭。在 `agents/.env` 设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY` 后重启 Agent；配合上述联网开关与密钥使用。地图 Key 需具备地点搜索与公交 WebService 权限，只放服务端。H5 采用地图 HTTPS 链接，微信使用原生查看位置，无需下发该 Key。
 
-分别在四个终端运行：
+分别在独立终端运行（先按管理后台说明建库并配置连接与首次管理员密码）：
 
 ```powershell
 .\scripts\dev.ps1 chelaile
 .\scripts\dev.ps1 agents
 .\scripts\dev.ps1 backend
 .\scripts\dev.ps1 miniapp
+.\scripts\dev.ps1 admin
 ```
 
 该脚本显式加载所选服务目录的 `.env`，不输出配置值。后端也支持从仓库根目录或 `backend/` 直接启动时自动加载 `backend/.env`；后端配置使用不带引号的 `KEY=value`，进程环境变量优先。修改配置后需要重启对应服务。打开 [H5 开发页面](http://127.0.0.1:5173/)，其 `/api` 请求由 Vite 转发到后端。
