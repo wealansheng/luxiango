@@ -1,7 +1,7 @@
 import asyncio
+import json
 from contextlib import redirect_stdout
 from io import StringIO
-import json
 import unittest
 from uuid import uuid4
 
@@ -18,15 +18,39 @@ from luxiango_agents.models import create_model
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.tools import create_tools
 from luxiango_agents.usage import (RequestUsage, TokenUsageCallback, UsageMiddleware, current_usage,
-                                   model_tokens, record_search)
+                                   model_tokens)
 from test_human import ask_call
 from test_routing import PlanningModel, RoutingFixture
+<<<<<<< HEAD
 from test_web_search import SearchFixture, search_call
 from stage_fixtures import completion
+=======
+>>>>>>> dev
 
 
 def with_usage(message, total):
     return message.model_copy(update={"usage_metadata": {"input_tokens": total - 1, "output_tokens": 1, "total_tokens": total}})
+
+
+def expected_report(total=0, *, models=0, tools=None, tencent=None):
+    tools, tencent = tools or {}, tencent or {}
+    return {"total_token": total, "model_calls": models, "tool_calls": sum(tools.values()),
+            "tool_counts": tools, "tencent_api_calls": sum(tencent.values()), "tencent_api_counts": tencent}
+
+
+def snapshot(report):
+    return {key: report[key] for key in expected_report()}
+
+
+class Reporter:
+    def __init__(self):
+        self.reports = []
+
+    async def report(self, request_id, report):
+        self.reports.append((request_id, report))
+
+    async def close(self):
+        pass
 
 
 class UsageCallbackTests(unittest.IsolatedAsyncioTestCase):
@@ -53,80 +77,92 @@ class UsageCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_requests_are_isolated_and_report_after_stream_completion(self):
         entered = asyncio.Event()
         finish = asyncio.Event()
+        reporter = Reporter()
 
         async def app(scope, receive, send):
             usage = current_usage.get()
             usage.add_tokens(uuid4(), scope["tokens"])
-            for _ in range(scope["searches"]): record_search()
             await send({"type": "http.response.start", "status": 200, "headers": []})
             entered.set()
             await finish.wait()
-            await send({"type": "http.response.body", "body": b"done"})
+            await send({"type": "http.response.body", "body": b"event: done\n"})
 
         async def receive(): return {"type": "http.request", "body": b""}
         async def send(message): pass
-        middleware = UsageMiddleware(app)
+        middleware = UsageMiddleware(app, reporter)
+        def scope(tokens):
+            return {"type": "http", "method": "POST", "path": "/internal/v1/chat/stream", "tokens": tokens,
+                    "luxiango_usage_authorized": True, "headers": [(b"x-request-id", str(uuid4()).encode())]}
         output = StringIO()
         with redirect_stdout(output):
-            tasks = [asyncio.create_task(middleware({"type": "http", "method": "POST", "path": "/internal/v1/chat/stream",
-                     "tokens": tokens, "searches": searches}, receive, send)) for tokens, searches in [(11, 1), (29, 2)]]
+            tasks = [asyncio.create_task(middleware(scope(tokens), receive, send)) for tokens in [11, 29]]
             await entered.wait()
             self.assertEqual(output.getvalue(), "")
             finish.set()
             await asyncio.gather(*tasks)
-        reports = [json.loads(line) for line in output.getvalue().splitlines()]
-        self.assertEqual(sorted(reports, key=lambda report: report["total_token"]),
-                         [{"total_token": 11, "search_count": 1}, {"total_token": 29, "search_count": 2}])
+        self.assertEqual(output.getvalue(), "")  # 用量只回传后端，不在控制台输出。
+        self.assertEqual(len(reporter.reports), 2)
+        self.assertEqual(sorted((snapshot(report) for _, report in reporter.reports), key=lambda item: item["total_token"]),
+                         [expected_report(11), expected_report(29)])
         self.assertIsNone(current_usage.get())
 
     async def test_cancellation_and_exception_each_report_once_and_clear_context(self):
         for cancel in [False, True]:
             entered = asyncio.Event()
+            reporter = Reporter()
             async def app(scope, receive, send):
                 current_usage.get().add_tokens(uuid4(), 9)
-                record_search()
                 entered.set()
                 if cancel: await asyncio.sleep(10)
                 raise RuntimeError("fixture failure")
             async def noop(*args): pass
+            scope = {"type": "http", "method": "POST", "path": "/internal/v1/chat/stream",
+                     "luxiango_usage_authorized": True, "headers": [(b"x-request-id", str(uuid4()).encode())]}
             output = StringIO()
             with redirect_stdout(output):
-                task = asyncio.create_task(UsageMiddleware(app)({"type": "http", "method": "POST", "path": "/internal/v1/chat/stream"}, noop, noop))
+                task = asyncio.create_task(UsageMiddleware(app, reporter)(scope, noop, noop))
                 await entered.wait()
                 if cancel: task.cancel()
                 with self.assertRaises(asyncio.CancelledError if cancel else RuntimeError): await task
-            self.assertEqual(output.getvalue().splitlines(), ['{"total_token": 9, "search_count": 1}'])
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(len(reporter.reports), 1)
+            self.assertEqual(snapshot(reporter.reports[0][1]), expected_report(9))
+            self.assertTrue(reporter.reports[0][1]["partial"])
             self.assertIsNone(current_usage.get())
 
 
 class UsageApiTests(unittest.TestCase):
-    def request(self, model, web=None, *, enabled=True):
+    def request(self, model):
         traffic = RoutingFixture()
         provider_client = traffic.client()
-        settings = Settings(_env_file=None, agent_api_token="fixture-only", web_search_enabled=enabled,
-                            bocha_api_key="fixture-only" if enabled else "")
-        graph = ChatGraph(model, create_tools(ChelaileProvider(provider_client)), settings, web)
+        settings = Settings(_env_file=None, agent_api_token="fixture-only")
+        graph = ChatGraph(model, create_tools(ChelaileProvider(provider_client)), settings)
+        reporter = Reporter()
+        request_id = str(uuid4())
         output = StringIO()
         try:
             with redirect_stdout(output):
-                with TestClient(create_app(settings, graph)) as client:
+                with TestClient(create_app(settings, graph, reporter)) as client:
                     self.assertEqual(client.get("/health/live").status_code, 200)
-                    self.assertEqual(output.getvalue(), "")
-                    response = client.post("/internal/v1/chat/stream", headers={"Authorization": "Bearer fixture-only"},
+                    response = client.post("/internal/v1/chat/stream",
+                                           headers={"Authorization": "Bearer fixture-only", "X-Request-ID": request_id},
                                            json={"messages": [], "message": "上海出游"})
-            lines = output.getvalue().splitlines()
-            self.assertEqual(len(lines), 1)
-            return response, json.loads(lines[0])
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(len(reporter.reports), 1)
+            self.assertEqual(reporter.reports[0][0], request_id)
+            return response, snapshot(reporter.reports[0][1])
         finally:
             asyncio.run(provider_client.aclose())
 
-    def test_planning_and_answer_tokens_plus_actual_search_are_combined(self):
-        model = PlanningModel(responses=[with_usage(search_call(city="上海"), 7), with_usage(AIMessage(content="参考建议 [1]"), 11)])
-        response, report = self.request(model, SearchFixture())
+    def test_planning_and_answer_tokens_are_combined(self):
+        model = PlanningModel(responses=[with_usage(AIMessage(content="内部规划"), 7), with_usage(AIMessage(content="你好"), 11)])
+        response, report = self.request(model)
         self.assertIn("event: done", response.text)
-        self.assertEqual(report, {"total_token": 18, "search_count": 1})
+        self.assertEqual(report, expected_report(18, models=3))
         self.assertNotIn("total_token", response.text)
+        self.assertNotIn("内部规划", response.text)
 
+<<<<<<< HEAD
     def test_answer_stage_clarification_emits_a_card_and_counts_both_model_calls(self):
         decision = with_usage(ask_call("answer_confirmation"), 9)
         decision.content = "不应作为正文发送的草稿"
@@ -152,6 +188,13 @@ class UsageApiTests(unittest.TestCase):
             response, report = self.request(PlanningModel(responses=[with_usage(message, 6)]), SearchFixture(), enabled=enabled)
             self.assertEqual(report, {"total_token": 6, "search_count": 0})
             self.assertIn("event: done", response.text)
+=======
+    def test_human_pause_reports_only_the_model_tokens_used(self):
+        response, report = self.request(PlanningModel(responses=[with_usage(ask_call("confirm"), 6)]))
+        self.assertEqual(report, expected_report(6, models=1, tools={"request_human_input": 1}))
+        self.assertIn("event: done", response.text)
+        self.assertIn("event: tool_log", response.text)
+>>>>>>> dev
 
     def test_real_openai_protocol_usage_chunk_is_requested_and_aggregated_without_a_server(self):
         requests = []
@@ -159,6 +202,7 @@ class UsageApiTests(unittest.TestCase):
             payload = json.loads(request.content)
             requests.append(payload)
             self.assertEqual(payload.get("stream_options"), {"include_usage": True})
+<<<<<<< HEAD
             names = {item["function"]["name"] for item in payload.get("tools", [])}
             completed = next((name for name in ("submit_analysis", "submit_integration") if name in names), None)
             if completed:
@@ -174,6 +218,14 @@ class UsageApiTests(unittest.TestCase):
                 if not planning:
                     self.assertEqual(names, {"request_human_input"})
             chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+=======
+            total = 17 if payload.get("tools") else 23
+            content = "内部规划" if payload.get("tools") else "你好"
+            chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}]}
+            if payload.get("tool_choice", {}).get("function", {}).get("name") == "GeneralReplyDecision":
+                chunk["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [{"index": 0, "id": "review", "type": "function", "function": {
+                    "name": "GeneralReplyDecision", "arguments": json.dumps({"approved": True, "requires_route_evidence": False, "reason": "fixture approved"})}}]}
+>>>>>>> dev
             final = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [], "usage": {
                 "prompt_tokens": total - 1, "completion_tokens": 1, "total_tokens": total}}
             body = "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: " + json.dumps(final) + "\n\ndata: [DONE]\n\n"
@@ -182,11 +234,16 @@ class UsageApiTests(unittest.TestCase):
         try:
             model = ChatOpenAI(model="fixture-model", api_key="fixture-only", base_url="https://fixture.invalid/v1",
                                streaming=True, stream_usage=True, http_async_client=async_client)
-            response, report = self.request(model, enabled=False)
+            response, report = self.request(model)
             self.assertIn("你好", response.text)
             self.assertNotIn("内部规划", response.text)
+<<<<<<< HEAD
             self.assertEqual(len(requests), 4)
             self.assertEqual(report, {"total_token": 70, "search_count": 0})
+=======
+            self.assertEqual(len(requests), 3)
+            self.assertEqual(report, expected_report(57, models=3))
+>>>>>>> dev
         finally:
             asyncio.run(async_client.aclose())
 

@@ -1,6 +1,6 @@
 {
   "name": "路享 Go",
-  "appid": "wxd792f0c989f1071f",
+  "appid": "",
   "description": "和你聊聊公共交通出行",
   "versionName": "0.1.0",
   "versionCode": "100",
@@ -8,7 +8,7 @@
   "uniStatistics": { "enable": false },
   "h5": { "title": "路享 Go · 公共交通助手", "router": { "mode": "hash" } },
   "mp-weixin": {
-    "appid": "",
+    "appid": "wxd792f0c989f1071f",
     "setting": { "urlCheck": true, "es6": true, "minified": true },
     "usingComponents": true
   }

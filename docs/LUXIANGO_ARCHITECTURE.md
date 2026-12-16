@@ -1,7 +1,7 @@
 # Luxiango 首版聊天架构设计
 
-> 状态：已实现聊天、路线规划、分步人机确认及可选博查联网兜底，并验证单例真实模型与博查联合查询；更多场景的检索质量和微信真机验收待完成。
-> 更新日期：2026-12-15。  
+> 状态：已实现聊天、路线规划、分步确认、腾讯地图兜底、独立回复检查、管理后台、账号与持久化会话；联网搜索已移除。
+> 更新日期：2026-12-16。  
 > 首版目标：打通小程序聊天、后端 SSE 转发、Agent 编排和车来了服务调用。
 
 ## 1. 首版范围
@@ -15,7 +15,7 @@
 | `agents/` | Python、LangChain / LangGraph 编排 | 理解消息、按需调用交通工具、生成回复并输出业务事件 |
 | `chelaile-api-server/` | 独立交通 HTTP 服务 | 能单独启动，提供实际版本支持的接口，并被 Agent 成功调用 |
 
-当前页面保存多轮聊天上下文，每次发送时随请求提交。路线规划的人机确认使用 Agent 内存检查点，刷新、关闭页面或服务重启后允许丢失；不要求数据库或持久化会话存储。
+当前账号、会话历史与请求明细已由后端持久化到 MySQL，页面仍以本轮请求和历史上下文参与对话。路线规划的人机确认使用 Agent 内存检查点，刷新、关闭页面或服务重启后允许丢失。
 
 ## 2. 总体架构与技术边界
 
@@ -28,8 +28,9 @@ flowchart LR
     GRAPH --> LLM[LangChain 与聊天模型]
     GRAPH -->|按需调用工具| TRANSIT[chelaile-api-server]
     TRANSIT --> UPSTREAM[车来了上游]
-    GRAPH -->|不支持/无覆盖/空结果/故障或攻略| WEB[博查 Web Search]
-    WEB --> EVIDENCE[筛选证据与来源]
+    GRAPH -->|规划无地点/覆盖/路线或故障| MAP[可选腾讯地图 WebService]
+    MAP --> GRAPH
+    GRAPH -->|无覆盖/空结果/故障| MAP[腾讯地图公交规划]
     EVIDENCE --> GRAPH
     AGENT -. SSE 业务事件 .-> BACKEND
     BACKEND -. SSE .-> EDGE
@@ -39,40 +40,56 @@ flowchart LR
 - 小程序使用 uni-app、Vue 3、TypeScript，通过后端完成聊天交互。
 - 后端使用 Java、Spring Boot，负责参数校验、Agent 调用和 SSE 响应，不重复实现模型编排。
 - Agent 使用 Python、FastAPI、LangChain、LangGraph，负责本轮对话处理和交通工具调用。
-- Agent 通过独立 HTTP 客户端适配车来了和博查；小程序不直接访问模型、Agent、交通或搜索服务。联网默认关闭，启用方式见 [联网检索方案](WEB_SEARCH.md)。
+- Agent 通过独立 HTTP 客户端适配车来了和腾讯地图；小程序不直接访问模型、Agent 或交通服务。见 [腾讯地图接入](TENCENT_MAP.md)。
 - 每个后端服务运行一个实例，普通请求使用请求内状态，人机确认使用单进程内存检查点，不引入独立任务队列或 MCP 中间层。
-- 框架和运行时的具体版本在建立工程时验证并锁定，本文不预设未经验证的版本组合。
+- 框架和运行时的具体版本已记录在 [运行与部署](DEVELOPMENT.md)，依赖锁文件随各工程保存。
 
 ## 3. 目标目录
 
-以下为当前首版工程的主要结构；依赖锁文件和测试目录随各工程维护，启动步骤见根目录 README。
+以下为当前工程的主要结构；依赖锁文件和测试目录随各工程维护，启动步骤见根目录 README。
 
 ```text
 luxiango/
 ├── app/
-│   └── miniapp/
-│       ├── package.json
+│   ├── miniapp/                       # uni-app H5 / 微信小程序聊天端
+│   │   ├── package.json
+│   │   └── src/
+│   │       ├── pages/chat/            # 聊天页面
+│   │       ├── pages/login/           # 登录与扫码确认
+│   │       ├── pages/history/         # 历史会话
+│   │       ├── pages/account/         # 账号与密码绑定
+│   │       ├── api/                   # 聊天请求、会话与 SSE 解析
+│   │       ├── platform/              # 微信小程序分块请求适配
+│   │       ├── types/                 # 消息和事件类型
+│   │       ├── pages.json
+│   │       └── manifest.json
+│   └── admin/                         # Vue 3 + Element Plus 管理后台
 │       └── src/
-│           ├── pages/chat/           # 聊天页面
-│           ├── api/                  # 聊天请求与 SSE 解析
-│           ├── platform/             # 微信小程序分块请求适配
-│           ├── types/                # 消息和事件类型
-│           ├── pages.json
-│           └── manifest.json
+│           ├── views/                 # 概览、会话、用量、服务状态、系统管理
+│           ├── components/            # 用量明细、工具调用日志
+│           └── access.ts / system.ts  # RBAC 菜单与系统表单
 ├── backend/
 │   ├── pom.xml
+│   ├── .env.example
 │   └── src/main/
-│       ├── java/.../luxiango/
-│       │   ├── chat/                 # 对外聊天接口与事件输出
-│       │   ├── integration/          # Agent HTTP 客户端
-│       │   └── common/               # 配置、错误与健康检查
-│       └── resources/application.yml
+│       ├── java/com/luxiango/
+│       │   ├── chat/                  # SSE 事件契约与白名单重建
+│       │   ├── controller/            # 公开接口、管理接口、登录与健康检查
+│       │   ├── service/ + service/impl/ # 业务服务与事务
+│       │   ├── mapper/ + mapper/entity/ # MyBatis-Plus 与参数化 SQL
+│       │   ├── integration/           # Agent、微信 HTTP 客户端
+│       │   ├── config/                # 配置、定时任务与安全设置
+│       │   └── common/                # 通用工具、用量与状态契约
+│       └── resources/
+│           ├── application.yml
+│           └── db/migration/          # Flyway V1–V5 迁移
 ├── agents/
 │   ├── pyproject.toml
 │   ├── .env.example
 │   └── src/luxiango_agents/
 │       ├── main.py
 │       ├── config.py
+<<<<<<< HEAD
 │       ├── events.py                 # 对外业务事件
 │       ├── stage_agents.py           # 四 Agent 与结构化交接契约
 │       ├── graph/                    # 状态、节点与编排
@@ -84,6 +101,20 @@ luxiango/
 ├── scripts/                          # 本地启动、检查和跨服务联调
 └── docs/
     └── LUXIANGO_ARCHITECTURE.md
+=======
+│       ├── events.py                  # 对外业务事件
+│       ├── usage.py / usage_reporter.py # 用量统计与 Redis 回传
+│       ├── tool_log.py                # 工具调用日志收集
+│       ├── route_event.py             # 路线事件公开字段
+│       ├── graph/                     # 状态、节点、人工确认与回复审核
+│       ├── tools/                     # 城市、搜索、规划与人工输入工具
+│       ├── providers/                 # 车来了与腾讯地图 HTTP 适配
+│       └── prompts/                   # 系统、回答与审核提示词
+├── chelaile-api-server/               # 按实际来源引入的 v2.0.0 运行包
+├── deploy/                            # 配置模板、Nginx、PM2 与 compose
+├── scripts/                           # 本地启动、检查、e2e 与隔离存储
+└── docs/                              # 架构、运行、后台、交互与地图说明
+>>>>>>> dev
 ```
 
 各工程独立维护依赖及锁定方式。交通服务采用已导入的 v2.0.0 运行包，启动入口为 `dist/api/server.js`。
@@ -92,13 +123,13 @@ luxiango/
 
 ### 4.1 小程序交互
 
-聊天页面只需要消息列表、文本输入和发送按钮。提交时立即展示用户消息，为助手创建回复占位，并进入发送中状态；收到文本增量后追加到同一条助手消息。
+聊天页面展示消息列表、文本输入和发送按钮。提交时立即展示用户消息，为助手创建回复占位并进入发送中状态；收到文本增量后追加到同一条助手消息。
 
 同一页面同一时间只允许一轮请求，发送中禁用再次提交。收到完成事件后恢复输入；收到错误、发生超时或连接意外关闭后，保留已有消息和部分回复，展示失败提示并恢复输入。
 
-页面维护已完成的用户与助手消息。下一轮将这些消息作为历史提交，本轮输入单独传递一次。系统提示词、工具消息和模型配置由服务端管理，不接受客户端提供的对应角色或配置。
+当前登录用户的历史会话保存在 MySQL，页面刷新或重新打开会话时通过会话详情恢复已保存轮次和仍有效的确认卡片。客户端旧 `messages` 字段可被接收，但不会进入模型上下文；后续上下文由后端依据 MySQL 中已完成和等待确认的轮次组装，系统提示词、工具消息和模型配置由服务端管理，不接受客户端提供的对应角色或配置。
 
-失败的一轮保留在界面，但不加入后续请求的已完成历史。用户主动重试时，使用失败前的历史和同一条本轮输入重新发起请求，并替换该轮失败的回复占位；不自动重发，也不保证上游查询只执行一次。
+失败的一轮保留在界面，但不加入后续模型历史。用户主动重试时使用同一 `client_message_id` 和新 `client_request_id`，后端复用最后一条失败轮次并重新请求 Agent；不自动重发，也不保证上游查询只执行一次。
 
 ### 4.2 Agent 工作流
 
@@ -114,8 +145,9 @@ flowchart TD
     PLAN -->|业务查询| CAPABILITY{能力路由}
     PLAN -->|无需查询| INTEGRATE[整合 Agent：核对依据]
     CAPABILITY -->|同城当前公交地铁| TOOL[调用车来了工具]
-    CAPABILITY -->|跨城/未来日期/攻略/周边等| WEB[博查搜索与证据筛选]
+    CAPABILITY -->|当前同城规划| MAP[腾讯地图兜底与回复检查]
     TOOL --> RESULT{调用结果}
+<<<<<<< HEAD
     RESULT -->|成功| INTEGRATE
     RESULT -->|地点需确认或参数无效| PLAN
     RESULT -->|无覆盖/空结果/故障且搜索启用| WEB
@@ -131,6 +163,19 @@ flowchart TD
 LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、整合、回答四个实际模型节点。四个 Agent 使用独立提示词与工具权限，当前共享模型配置；分析和整合通过 Pydantic 校验后的结构化数据交接，只有规划执行交通/搜索，只有回答输出正文。整合可将遗漏子任务退回规划，交接格式错误由原角色修正。详见 [四 Agent 工作流](AGENT_WORKFLOW.md)。
 
 四个 Agent 均根据上下文自主判断不确定点；只要拿不准、缺少信息、存在歧义或需要用户选择，就必须以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停，不以普通文字追问代替卡片。不重复询问已确认且未变化的信息。不存在固定起终点、日期或偏好表单；参数错误先返回模型修正，不自动弹卡片。普通请求完成后清理检查点。
+=======
+    RESULT -->|成功| ANSWER
+    RESULT -->|地点需确认或参数无效| UNDERSTAND
+    RESULT -->|规划无站点/无覆盖/无路线/故障| MAP[可选腾讯地图解析与规划]
+    MAP -->|地点需确认| UNDERSTAND
+    MAP -->|成功| ANSWER
+    MAP -->|失败、空结果或额度不足| STOP[明确无法核实并结束]
+    RESULT -->|错误且无法兜底| FAILURE[输出错误事件]
+    ANSWER --> STREAM[输出回复增量与完成事件]
+```
+
+LangChain 负责模型调用和工具封装，LangGraph 负责节点、条件分支和调用次数限制。Agent 自主决定是否需要人机交互，以 `request_human_input` 的 JSON Schema 结构化输出问题和卡片，图验证后通过 `interrupt()` 和 `InMemorySaver` 暂停。不存在固定起终点、日期或偏好表单；缺少继续任务必需的信息（城市、起点、终点、同名地点或地址确认等）时，Agent 必须用卡片追问，不得假定城市或用普通正文追问。城市字段使用 `text` 让用户输入城市名；其他可枚举候选优先使用 `single_select` / `multi_select`。参数错误先返回模型修正，不自动弹卡片；普通请求完成后清理检查点。
+>>>>>>> dev
 
 用户下一轮通过原聊天接口提交文本或 `human_input.values`，并携带 `resume_token`，通过 `Command(resume=...)` 恢复原线程。结构化值连同卡片标签和选项交还 Agent，由它决定继续追问、调用业务工具或回答，不按字段名称自动合并路线参数。暂停节点重放前不执行外部查询。
 
@@ -140,7 +185,7 @@ LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、
 
 交通工具只开放已验证的能力，参数、字段归一化和必要校验由代码负责。交通事实来自工具返回值；工具失败或能力不支持时明确说明，不能由模型编造查询结果。超出服务能力的请求可以通过正常文本解释边界。
 
-搜索启用时，无覆盖、空结果和交通故障自动转入博查；攻略、景点、周边信息可直接搜索。是否需要先确认城市、日期、地点或其他信息由 Agent 根据上下文判断，不通过搜索猜测地点。网页参考与交通事实分开表述，附来源及检索时间；详见 [联网检索方案](WEB_SEARCH.md)。
+路线规划无站点或地点、无覆盖、无路线或交通故障时，自动使用已启用的腾讯地图公交规划。地点不明确时先确认，唯一坐标核验后调用公交换乘接口。最终回复通过独立检查子 Agent 后才发送，不推荐缺乏实际路线依据的方案。详见 [腾讯地图接入](TENCENT_MAP.md)。
 
 ## 5. 最小聊天接口
 
@@ -160,7 +205,7 @@ LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、
 }
 ```
 
-`messages` 为按时间排列的已完成历史，首轮传空数组；角色只允许 `user`、`assistant`，内容只接受文本。`message` 为非空的本轮用户输入，不在历史中重复放入。
+`messages` 为兼容旧客户端的已完成历史字段，当前后端以 MySQL 会话历史为准并在服务端组装模型上下文，不再依赖客户端传入的历史；`message` 为非空的本轮用户输入，不在历史中重复放入。请求还需携带 `conversation_id`、`client_message_id` 和 `client_request_id` 三个 UUID，用于会话归属、幂等和重试。
 
 收到 `input_required` 后，下一轮补充信息使用同一接口，增加该事件返回的 `resume_token`。恢复以服务端检查点中的原对话为准，不重复拼接客户端提交的历史。例如：
 
@@ -194,7 +239,7 @@ LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、
 
 取消使用 `"human_input":{"action":"cancel","values":{}}`，不执行模型或交通查询。文本值会去除首尾空白；隐藏字段不提交，单选和多选只能使用服务端提供的选项值。表单业务校验失败返回 `HITL_VALIDATION`，保留原恢复凭据和卡片供修正后提交，不消费暂停状态；成功恢复后凭据失效。
 
-后端校验请求大小、历史长度和内容格式，Agent 校验模型可接受的上下文预算。超过限制时明确返回错误，不静默截断历史。首版不分配持久化会话或运行 ID，也不提供异步任务查询接口。
+后端校验请求大小、历史长度和内容格式，Agent 校验模型可接受的上下文预算。超过限制时明确返回错误，不静默截断历史。后端使用 `conversation_id`、`client_message_id`、`client_request_id` 三个 UUID，将会话、轮次、请求和用量持久化到 MySQL，并使用会话锁拒绝并发执行；人机确认的图检查点仍保存在 Agent 单进程内存中，重启后失效。
 
 成功响应使用 HTTP 200 和 `Content-Type: text/event-stream`，按第 6 节逐步发送事件。请求校验失败等流开始前的错误使用相应 HTTP 状态和 JSON：
 
@@ -222,9 +267,10 @@ LangChain 负责模型调用和工具封装，LangGraph 编排分析、规划、
 | 事件 | `data` 字段 | 行为 |
 | --- | --- | --- |
 | `answer_delta` | `{"content":"文本片段"}` | 追加到本轮助手回复，允许重复出现 |
-| `status` | `stage`、`message` | 显示联网查询或整理回复阶段，不追加正文或结束流 |
-| `sources` | `sources[]` | 本轮依据的最多五个网页来源，含编号、标题、URL、站点、检索时间和可选发布时间 |
+| `status` | `stage`、`message` | 显示路线核验或整理回复阶段，不追加正文或结束流 |
+| `route` | 已核验起终点、偏好、耗时、步行距离、换乘与线路摘要 | 展示路线卡片及平台地图入口，不追加正文或结束流，不含密钥和供应商字段 |
 | `input_required` | `question`、`fields`、`resume_token`、`card` | Agent 请求交互，`fields` 从卡片键派生，最多八个自定义安全字段，`card.fields` 为有序控件；兼容旧事件无卡片格式 |
+| `tool_log` | 仅内部 Agent→后端事件 | 记录单次工具调用的名称、参数、结果摘要、状态、错误码、耗时和开始时间；后端写入当前轮次的 `artifacts.tool_logs` 供管理后台会话记录查看，不转发给公开聊天流 |
 | `done` | `{}` | 本轮成功结束，关闭流 |
 | `error` | `{"code":"错误码","message":"可读说明"}` | 本轮失败，保留已有文本并关闭流 |
 
@@ -250,7 +296,7 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 
 ```
 
-`done` 和 `error` 为互斥终止事件，每轮只发送一个；发送失败除外。流开始后不能再改成 HTTP 错误状态。交通异常在搜索启用时先兜底，无法继续的模型、搜索或连接异常使用 `error`；有已取得事实的补充搜索失败会保留回答并说明。模型异常可使用 `MODEL_UNAVAILABLE`，搜索异常使用 `WEB_SEARCH_UNAVAILABLE` / `WEB_SEARCH_TIMEOUT`，整轮超时可使用 `TIMEOUT`。
+`done` 和 `error` 为互斥终止事件，每轮只发送一个。交通查询失败自动尝试腾讯地图；模型或连接异常按错误流程处理。整轮超时为 `TIMEOUT`；地图配额不足在终端记录错误码并向用户说明无法继续规划。
 
 等待用户输入时先用 `answer_delta` 展示问题，再发送 `input_required`，最后发送 `done` 结束本次连接并释放执行额度。这里的 `done` 表示本次 HTTP 输出结束，图仍在内存中等待确认。页面保存恢复凭据并提示补充字段；只有 `done` 和 `error` 是流终止事件，`input_required` 本身不关闭接收。
 
@@ -262,7 +308,7 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 | `single_select` | 字符串 | 公共属性及 `options: [{value,label,description?}]`、`default` |
 | `multi_select` | 字符串数组 | 公共属性及 `options`、数组 `default` |
 
-公共属性为 `key`、`label`、`required`。可选 `visible_when:{"field":"origin_choice","value":"custom"}` 表示仅当关联选项匹配时展示该项。页面只渲染已支持控件，不执行服务端传来的脚本或任意组件。后端只转发允许的卡片属性，不暴露候选内部元数据和图状态；旧事件没有 `card` 时，页面根据缺失字段生成文本输入步骤。
+公共属性为 `key`、`label`、`required`。可选 `visible_when:{"field":"origin_choice","value":"custom"}` 表示仅当关联选项匹配时展示该项。城市字段由 Agent 生成为 `text` 输入，不固定为城市选项；同名地点和地址等真实候选优先使用 `single_select`，多条偏好可用 `multi_select`。页面只渲染已支持控件，不执行服务端传来的脚本或任意组件。后端只转发允许的卡片属性，不暴露候选内部元数据和图状态；旧事件没有 `card` 时，页面根据缺失字段生成文本输入步骤。
 
 ### 6.2 小程序接收
 
@@ -296,7 +342,7 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 
 聊天当前支持城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁规划。规划工具自动解析城市与起终点，核验搜索结果的 GCJ-02 坐标；同名地点通过聊天让用户确认。支持推荐、少换乘、少步行，以及在已返回候选中按耗时排序，回复给出线路、上下车站、换乘、预计耗时和步行距离。未来指定时刻及实时到站仍未接入。
 
-上述未接入能力，以及跨城、时刻表、票价、攻略等可在开启博查后提供带来源的网页参考；不能将参考当作精确交通 API 结果，不提供实时余票或到站保证。
+跨城、未来时刻、时刻表、票价、攻略等未接入能力明确告知无法核实，不提供网页检索或实时保证。
 
 ## 8. 配置、健康检查与最小启动
 
@@ -304,17 +350,21 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 
 | 归属 | 配置 | 用途 |
 | --- | --- | --- |
-| 小程序 | `API_BASE_URL` | 后端 HTTPS 地址，不含服务密钥 |
+| 小程序/H5 | `VITE_API_BASE_URL` | 后端 HTTPS 地址，不含服务密钥；H5 开发留空走 Vite 代理 |
+| 管理端 | `ADMIN_API_PROXY_TARGET`（仅开发） | 本地 Vite 代理目标；生产使用同源 `/api/` |
 | 后端 | `AGENT_BASE_URL`、`AGENT_API_TOKEN` | Agent 内部地址与凭据 |
 | Agent | `AGENT_API_TOKEN` | 校验内部调用 |
 | Agent | `MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY` | 模型服务配置 |
 | Agent | `CHELAILE_BASE_URL`、`CHELAILE_API_KEY` | 交通服务地址与实际版本要求的凭据 |
+| Agent | `TENCENT_MAP_ENABLED`、`TENCENT_MAP_KEY`、`TENCENT_MAP_TIMEOUT_SECONDS`、`TENCENT_MAP_BUDGET_SECONDS` | 可选腾讯地图规划兜底 |
+| 后端、Agent | `REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DATABASE`、`REDIS_NAMESPACE` | 登录态、会话锁、确认数据索引和用量快照 |
+| 后端 | `MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD` | 账号、会话、轮次、请求和用量持久化 |
 | 后端、Agent | 请求大小、上下文、超时及并发限制 | 限制资源消耗 |
 | Agent | 单轮工具调用次数和模型输出上限 | 防止无限调用或无界生成 |
 
 实际参数名在工程配置中固定。上下文超限时拒绝请求；执行中达到工具次数或时间上限时输出错误并终止，不无限循环。模型配置和服务密钥仅在服务端加载；交通服务自身配置按其版本说明提供。
 
-后端与 Agent 约定提供 `GET /health/live` 和 `GET /health/ready`。存活检查只反映进程能否响应；就绪检查确认必要配置和本地调用组件已初始化，不在每次探测时发起付费模型调用或交通上游查询。交通服务的健康检查路径以实际版本为准，没有健康接口时使用进程检查及指定 HTTP 请求验证。
+后端与 Agent 约定提供 `GET /health/live` 和 `GET /health/ready`。存活检查只反映进程能否响应；就绪检查确认必要配置和本地调用组件已初始化，不在每次探测时发起付费模型调用或交通上游查询。Agent 的就绪响应同时提供 `tencent_map` 的启用、配置与最近 15 分钟实际调用状态（`ok`、`unavailable`、`quota_exceeded`、`not_checked`、`disabled`、`not_configured`，按 `place_search`/`transit` 分端点）以及用量回传存储指纹；服务未完全就绪时也返回地图状态。后端“服务状态”只读取这些快照，不触发新的地图请求。交通服务的健康检查路径以实际版本为准，没有健康接口时使用进程检查及指定 HTTP 请求验证。
 
 ### 8.2 最小启动顺序
 
@@ -324,13 +374,13 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 4. 本地联调时将小程序指向后端；部署时通过 Nginx 提供 HTTPS，配置小程序请求域名并验证流式响应。
 5. 编译小程序，在微信开发者工具和真机分别验证聊天、分块接收与异常提示。
 
-部署可沿用 Linux、Nginx、PM2：PM2 管理后端、Agent 和交通服务各一个进程，设置工作目录和实际启动入口；配置加载方式要明确。首版基础设施不要求数据库或缓存服务。
+部署可沿用 Linux、Nginx、PM2：PM2 管理后端、Agent 和交通服务各一个进程，设置工作目录和实际启动入口；配置加载方式要明确。当前实现使用 MySQL 保存账号、会话、请求与用量，使用 Redis 保存登录态、会话锁和用量快照，部署前需提供两者。
 
-日志只记录必要的请求标识、耗时、工具调用结果分类和错误码，不输出密钥或完整用户聊天内容。请求标识用于排查单轮链路，不提供恢复或消息补发能力。
+终端只保留必要的运维诊断日志（请求标识、耗时、错误分类、上游状态码等），不输出密钥或完整聊天内容；用量快照通过 Redis 写入请求记录，工具调用日志写入会话轮次的 `artifacts.tool_logs` 供管理后台按权限查看。请求标识用于排查单轮链路，不提供恢复或消息补发能力。
 
-## 9. 首版验收
+## 9. 验收场景
 
-以下为首版功能验收标准。当前自动测试和跨服务联调使用本地模型协议替身；真实模型和微信真机仍需配置后验收，具体记录见 [运行与部署](DEVELOPMENT.md)。
+以下为当前实现的验收场景。自动测试和跨服务联调使用本地模型协议替身；真实模型、腾讯地图 Key 和微信真机仍需配置后验收，具体记录见 [运行与部署](DEVELOPMENT.md)。
 
 | 场景 | 预期结果 |
 | --- | --- |
@@ -343,8 +393,8 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 | 参数或上下文超限 | 流开始前收到对应 HTTP 错误及可读说明 |
 | 交通或模型服务异常 | 流开始前返回 HTTP 错误；流开始后发送 `error`，保留部分文本并恢复输入 |
 | 连接中断或超时 | 未收到终止事件时显示回复中断，不自动重发；用户可以主动重试 |
-| 页面刷新或服务重启 | 不要求恢复旧会话或进行中的回复；重新打开页面可以开始新聊天 |
+| 页面刷新或服务重启 | 登录用户刷新或重新打开会话可从 MySQL 恢复已保存历史；进行中的回复不恢复，Agent 重启后未完成的人机确认失效，可重新发起 |
 
 ## 10. 后续能力
 
-后续再按需求增加管理后台、账号体系、历史持久化、收藏、地图、路线卡片、任务恢复和运营配置。这些能力不作为首版聊天闭环的交付条件。
+管理后台、账号体系、历史持久化、用量与工具调用日志、腾讯地图调用统计已经实现。后续可按需求增加收藏、页内地图路线绘制、微信导航插件、多实例共享人机确认状态、任务恢复、运营配置，以及实时到站和未来时刻查询；当前已提供基础路线卡片与跨端地图入口。

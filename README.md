@@ -1,31 +1,59 @@
 # 路享 Go · Luxiango
 
-按 [首版架构](docs/LUXIANGO_ARCHITECTURE.md) 建立的公共交通聊天项目：uni-app 小程序发送消息，Spring Boot 转发 SSE，Python 使用 LangChain / LangGraph 按需调用车来了服务并生成回复。多轮历史只保留在当前页面，不使用数据库。
+公共交通聊天助手：uni-app 小程序 / H5 发送消息，Spring Boot 提供 API 与 SSE 转发，Python Agent 使用 LangChain / LangGraph 调用交通与地图服务并生成回复。MySQL 保存账号、会话和用量，Redis 保存登录态、会话锁、确认数据和用量快照。
 
-当前 Agent 已接入城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁路线规划。实时到站、地图、账号和历史持久化尚未接入聊天流程。
+## 当前功能
 
-内部采用“分析 → 规划 → 整合 → 回答”四 Agent：独立提示词、结构化交接，规划调用工具，整合核对依据，回答流式输出；任何阶段拿不准都通过 HITL 卡片询问。共用现有模型配置和同一 Python 服务，详见 [四 Agent 工作流](docs/AGENT_WORKFLOW.md)。
+### 聊天与路线
 
-支持可选的博查联网兜底：交通能力不支持、城市无覆盖、空结果或服务故障时搜索网页参考；攻略、景点和周边信息直接搜索，并在回复下方展示来源。配置和边界见 [联网搜索方案](docs/WEB_SEARCH.md)。网页搜索不提供实时到站或精确路线保证。
+- 支持当前出发的同城公交、地铁路线规划，以及城市、线路、站点、地点搜索。
+- 支持推荐、少换乘、少步行和按耗时排序的路线偏好。
+- 腾讯地图为可选规划兜底：主交通无覆盖、缺少地点、无路线或异常时自动尝试；返回路线卡片，H5 可打开地图路线，微信小程序可查看目的地和复制链接。
+- 支持路线回复的独立检查子 Agent，未通过检查的路线不会作为可行方案发布。
+- 助手回复按 Markdown 渲染，流式输出，支持代码块复制、链接打开和失败重试。
+- 当前不支持实时到站、未来时刻班次、跨城规划、票价和时刻表。
 
-可以直接问“上海从人民广场到虹桥火车站，少走路”，继续追问“改成少换乘”。Agent 会结合当前页面历史使用已确认的城市和起终点重新规划；缺少信息或地点重名时暂停，在输入框上方展示分步确认卡片。卡片每次只显示一项输入、单选或多选，支持“上一步 / 下一步”、动态步骤进度（如 `1/3`）及取消；返回时保留填写内容，最后一步提交后继续规划，也可直接聊天补充。路线回复包括线路、上下车站，以及按用户选择展示的耗时、步行距离和换乘信息。
+### 人机交互
 
-人机交互由 Agent 自主决定，通过 `request_human_input` 结构化输出本次需要的问题和卡片。城市、起终点、预算、天数、兴趣等均可按需生成，不固定追加路线偏好或日期表单；已有信息足够时直接查询或回答。提交后结构化值交回 Agent 继续判断，也可直接聊天补充或取消。暂停状态保存在 Agent 内存中，默认 15 分钟过期，重启后失效。协议和例子见 [自主人机交互](docs/HUMAN_IN_LOOP.md)。
+- 不假定用户所在城市；城市、起点、终点、同名地点等必要信息缺失时，通过 `request_human_input` 卡片追问。
+- 城市字段由用户输入城市名；同名地点、地址等真实候选优先提供单选或多选，而不是让用户填空。
+- 卡片支持分步填写、上一步 / 下一步、取消、条件字段和进度显示；提交后恢复原规划流程。
+- 城市、起终点、路线偏好等信息由 Agent 根据上下文和真实候选生成，不依赖固定表单模板。
+
+### 管理后台与账号
+
+- H5 和微信小程序均需登录，支持 H5 扫码登录、小程序确认登录、用户名密码登录和账号绑定。
+- 管理后台支持 RBAC、管理员 / 角色 / 菜单权限、用户、会话、字典、日志、在线会话管理。
+- 会话详情按轮次展示对话、路线、确认卡片和工具调用日志；工具日志包含工具名、状态、错误码、耗时、参数和结果摘要。
+- “系统概览”展示请求量、成功率、Token、工具执行次数和腾讯地图 API 调用次数。
+- “服务状态”展示后端、MySQL、Redis、Agent、车来了、微信登录及腾讯地图各端点的最近调用状态。
+- 用量统计通过中间件回传并写入请求记录，不向控制台打印用量或工具日志。
+
+## 环境要求
+
+- Node.js 22、npm
+- JDK 21、Maven 3.9
+- Python 3.12、uv
+- MySQL 8、Redis
+- 微信小程序开发者工具（仅验证小程序时需要）
 
 ## 本地启动
 
-环境：Node.js 22、JDK 21、Maven 3.9、Python 3.12 和 uv。各步骤从仓库根目录运行，PowerShell 示例见下方。
+### 1. 安装依赖
 
-先安装依赖并构建后端：
+在仓库根目录执行：
 
 ```powershell
 npm --prefix chelaile-api-server ci --omit=dev --ignore-scripts
 uv sync --project agents --locked
 mvn -f backend/pom.xml package
 npm --prefix app/miniapp ci --ignore-scripts
+npm --prefix app/admin ci --ignore-scripts
 ```
 
-复制配置模板，已有配置时保留自己的文件：
+### 2. 准备配置
+
+复制配置模板：
 
 ```powershell
 Copy-Item agents/.env.example agents/.env
@@ -34,34 +62,72 @@ Copy-Item chelaile-api-server/.env.example chelaile-api-server/.env
 Copy-Item app/miniapp/.env.example app/miniapp/.env
 ```
 
-在 `agents/.env` 中填写 `MODEL_API_KEY`、`MODEL_BASE_URL` 和 `MODEL_NAME`。模型必须支持 OpenAI Chat Completions 兼容接口、工具调用和流式输出。后端和 Agent 的 `AGENT_API_TOKEN` 必须相同；模板值仅用于本地开发。没有模型凭据时 Agent 存活检查可通过，就绪检查及聊天会提示未配置。
+创建 MySQL 数据库：
 
-联网搜索默认关闭。需要使用时，在 `agents/.env` 设置 `WEB_SEARCH_ENABLED=true` 并填写 `BOCHA_API_KEY`，然后重启 Agent；只开启开关但未填写密钥会使就绪检查失败。搜索密钥不配置在小程序或后端。
+```sql
+CREATE DATABASE IF NOT EXISTS luxiango CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
 
-分别在四个终端运行：
+按需填写以下配置：
+
+- `backend/.env`：`MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD`、`REDIS_*`、`AGENT_BASE_URL`、`AGENT_API_TOKEN`、首次管理员 `ADMIN_BOOTSTRAP_USERNAME` / `ADMIN_BOOTSTRAP_PASSWORD`；本地 HTTP 设置 `COOKIE_SECURE=false`。
+- `agents/.env`：`MODEL_API_KEY`、`MODEL_BASE_URL`、`MODEL_NAME`、`AGENT_API_TOKEN`、`CHELAILE_BASE_URL`、`REDIS_*`。
+- `chelaile-api-server/.env`：`PORT`、`DATA_DIR`、可选 `API_KEY`。
+- `app/miniapp/.env`：H5 开发留空 `VITE_API_BASE_URL`；真机或生产填写可访问的 HTTPS 后端地址。
+- 微信扫码登录：配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`，并确保小程序包含确认页。
+
+后端与 Agent 的 `AGENT_API_TOKEN` 必须一致；使用同一个 Redis 时，`REDIS_DATABASE` 和 `REDIS_NAMESPACE` 也必须一致。
+
+腾讯地图默认关闭。需要时在 `agents/.env` 设置：
+
+```dotenv
+TENCENT_MAP_ENABLED=true
+TENCENT_MAP_KEY=填写服务端 WebService Key
+TENCENT_MAP_TIMEOUT_SECONDS=8
+TENCENT_MAP_BUDGET_SECONDS=20
+```
+
+地图 Key 只放在 Agent 服务端，不能写入 H5、小程序或管理端配置。
+
+### 3. 启动服务
+
+分别在独立终端执行：
 
 ```powershell
 .\scripts\dev.ps1 chelaile
 .\scripts\dev.ps1 agents
 .\scripts\dev.ps1 backend
 .\scripts\dev.ps1 miniapp
+.\scripts\dev.ps1 admin
 ```
 
-该脚本显式加载所选服务目录的 `.env`，不输出配置值。后端也支持从仓库根目录或 `backend/` 直接启动时自动加载 `backend/.env`；后端配置使用不带引号的 `KEY=value`，进程环境变量优先。修改配置后需要重启对应服务。打开 [H5 开发页面](http://127.0.0.1:5173/)，其 `/api` 请求由 Vite 转发到后端。
-
-| 服务 | 本地地址 | 健康检查 |
+| 服务 | 地址 | 健康检查 |
 | --- | --- | --- |
 | 后端 | `http://127.0.0.1:8080` | `/health/live`、`/health/ready` |
 | Agent | `http://127.0.0.1:8000` | `/health/live`、`/health/ready` |
-| 车来了 | `http://127.0.0.1:8787` | `/v1/health`，启用 API Key 后需相应请求头 |
+| 车来了 | `http://127.0.0.1:8787` | `/v1/health` |
+| H5 | `http://127.0.0.1:5173/` | - |
+| 管理后台 | `http://127.0.0.1:5174/admin/` | - |
 
-小程序编译使用 `npm --prefix app/miniapp run build:mp-weixin`，然后在微信开发者工具导入 `app/miniapp/dist/build/mp-weixin`。在源码 `manifest.json` 中填写自己的微信 AppID；分块请求要求基础库至少 2.20.2。真机使用可访问的 HTTPS 后端地址，设置 `VITE_API_BASE_URL` 并配置微信 request 合法域名，重新编译后验证。
+管理端开发代理可通过 `app/admin/.env` 的 `ADMIN_API_PROXY_TARGET` 修改。后端启动时由 Flyway 自动执行数据库迁移。
+
+小程序构建：
+
+```powershell
+npm --prefix app/miniapp run build:mp-weixin
+```
+
+导入 `app/miniapp/dist/build/mp-weixin` 到微信开发者工具，并在 `src/manifest.json` 配置真实 AppID。
 
 ## 验证
 
-安装依赖后执行 `.\scripts\check.ps1`：运行 Agent、后端、交通运行包和前端测试，进行前端类型检查，并构建 JAR、H5 和微信小程序。
+```powershell
+.\scripts\check.ps1
+```
 
-跨服务联调使用真实 Java、真实 LangGraph 和已导入的车来了 HTTP 服务，仅模型采用本地 OpenAI 协议替身，不使用付费模型密钥：
+该脚本运行 Agent、后端、交通运行包、小程序和管理端测试、类型检查与构建。
+
+跨服务联调使用本地模型协议替身，不消耗真实模型密钥：
 
 ```powershell
 .\agents\.venv\Scripts\python.exe scripts/e2e.py
@@ -69,10 +135,69 @@ Copy-Item app/miniapp/.env.example app/miniapp/.env
 .\agents\.venv\Scripts\python.exe scripts/e2e.py --live-transit
 ```
 
-脚本使用临时端口和配置，结束后关闭所有测试进程。验证城市查询、上海 71 路搜索、人民广场至虹桥火车站的路线规划、模型故障返回及非法消息拒绝。正式模型接入和微信真机行为仍需使用自己的配置验收。
+真实模型、腾讯地图 Key 和微信真机行为需要用自己的配置验收。
 
-## 接口与部署
+## 部署
 
-对外接口为 `POST /api/v1/chat/stream`，内部接口为 `POST /internal/v1/chat/stream`，事件包括 `answer_delta`、`status`、`sources`、`input_required`、`done` 和 `error`。页面自动保存人机确认事件返回的凭据，在下一次发送时使用 `resume_token` 恢复。请求示例、失败处理和上下文限制见 [架构文档](docs/LUXIANGO_ARCHITECTURE.md)。
+### 1. 构建产物
 
-交通服务是从同级仓库导入的 v2.0.0 运行包，来源、产物校验及真实接口见 [接入记录](docs/CHELAILE_INTEGRATION.md)。部署配置和已知限制见 [运行与部署](docs/DEVELOPMENT.md)。
+```powershell
+mvn -f backend/pom.xml package
+npm --prefix app/admin run build
+npm --prefix app/miniapp run build:h5
+npm --prefix app/miniapp run build:mp-weixin
+```
+
+### 2. 准备运行环境
+
+参考 `deploy/.env.example` 创建发布环境配置，例如 `/etc/luxiango/runtime.env`，至少填写：
+
+- 后端与 Agent 共用的 `AGENT_API_TOKEN`
+- MySQL：`MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD`
+- Redis：`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DATABASE`、`REDIS_NAMESPACE`
+- 模型：`MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY`
+- 管理员：`ADMIN_BOOTSTRAP_USERNAME`、`ADMIN_BOOTSTRAP_PASSWORD`、`COOKIE_SECURE=true`
+- 腾讯地图（可选）：`TENCENT_MAP_ENABLED`、`TENCENT_MAP_KEY`
+- 微信登录（可选）：`WECHAT_APP_ID`、`WECHAT_APP_SECRET`
+
+没有本地 MySQL / Redis 时，可使用 `deploy/compose.yml` 启动基础设施：
+
+```bash
+docker compose --env-file deploy/.env -f deploy/compose.yml up -d
+```
+
+### 3. 启动进程
+
+```bash
+set -a
+. /etc/luxiango/runtime.env
+set +a
+
+pm2 start deploy/ecosystem.config.cjs
+pm2 save
+```
+
+PM2 管理后端、Agent 和车来了服务；修改环境变量后执行：
+
+```bash
+pm2 restart deploy/ecosystem.config.cjs --update-env
+```
+
+### 4. 配置 Nginx
+
+使用 `deploy/nginx/luxiango.conf` 作为示例，替换域名和证书路径：
+
+- `/api/` 转发到后端；
+- `/api/v1/chat/stream` 关闭响应缓冲和压缩；
+- `/admin/` 托管管理端静态资源，部署目录为 `/var/www/luxiango/admin/`。
+
+生产环境必须使用 HTTPS，并设置 `COOKIE_SECURE=true`；MySQL 和 Redis 不暴露公网。
+
+## 文档
+
+- [管理后台与账号](docs/ADMIN.md)
+- [运行与部署](docs/DEVELOPMENT.md)
+- [架构设计](docs/LUXIANGO_ARCHITECTURE.md)
+- [人机交互](docs/HUMAN_IN_LOOP.md)
+- [腾讯地图接入](docs/TENCENT_MAP.md)
+- [车来了接入记录](docs/CHELAILE_INTEGRATION.md)

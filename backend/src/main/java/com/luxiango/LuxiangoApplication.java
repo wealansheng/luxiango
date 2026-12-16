@@ -1,16 +1,18 @@
 package com.luxiango;
 
-import com.luxiango.common.ChatProperties;
+import com.luxiango.config.ChatProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** 后端启动入口：装配聊天配置和用于读取上游流的虚拟线程执行器。 */
 @SpringBootApplication
+@EnableScheduling
 @EnableConfigurationProperties(ChatProperties.class)
 public class LuxiangoApplication {
     public static void main(String[] args) {

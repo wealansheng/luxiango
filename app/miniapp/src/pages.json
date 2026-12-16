@@ -1,4 +1,10 @@
 {
-  "pages": [{ "path": "pages/chat/index", "style": { "navigationStyle": "custom", "disableScroll": true } }],
+  "pages": [
+    { "path": "pages/chat/index", "style": { "navigationStyle": "custom", "disableScroll": true } },
+    { "path": "pages/login/index", "style": { "navigationBarTitleText": "登录路享 Go" } },
+    { "path": "pages/login/confirm", "style": { "navigationBarTitleText": "确认网页登录" } },
+    { "path": "pages/history/index", "style": { "navigationBarTitleText": "历史会话" } },
+    { "path": "pages/account/index", "style": { "navigationBarTitleText": "我的账号" } }
+  ],
   "globalStyle": { "navigationBarTitleText": "路享 Go", "backgroundColor": "#f7f9fc" }
 }

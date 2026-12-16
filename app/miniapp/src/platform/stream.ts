@@ -1,5 +1,6 @@
 import { SseParser, Utf8Decoder } from '../api/sse';
 import type { ChatRequest, ChatTransport, StreamCallbacks, StreamHandle } from '../types/chat';
+import { account, authHeaders, clearAccount } from '../api/account';
 
 interface NativeResponse { statusCode: number; header: Record<string, string>; data: ArrayBuffer }
 interface NativeTask {
@@ -46,6 +47,7 @@ function reader(callbacks: StreamCallbacks) {
 }
 
 function httpError(text: string, status: number): Error {
+  if (status === 401) { clearAccount(); uni.reLaunch({ url: '/pages/login/index' }); }
   try {
     const value = JSON.parse(text);
     if (typeof value.message === 'string') return new Error(value.message);
@@ -66,7 +68,7 @@ function nativeStream(url: string, payload: ChatRequest, callbacks: StreamCallba
   };
   const task = wx.request({
     url, method: 'POST', data: payload, enableChunked: true, responseType: 'arraybuffer', timeout: 140000,
-    header: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    header: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() },
     success(response) {
       try {
         status = response.statusCode;
@@ -98,8 +100,8 @@ function browserStream(url: string, payload: ChatRequest, callbacks: StreamCallb
   const timer = setTimeout(() => controller.abort(), 140000);
   void (async () => {
     try {
-      const response = await fetch(url, { method: 'POST', signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(payload) });
+      const response = await fetch(url, { method: 'POST', signal: controller.signal, credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(account.csrf ? { 'X-CSRF-Token': account.csrf } : {}) }, body: JSON.stringify(payload) });
       if (!response.ok) throw httpError((await response.text()).slice(0, 4096), response.status);
       if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream') || !response.body) {
         throw new Error('服务未返回流式回复。');

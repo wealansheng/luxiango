@@ -10,6 +10,21 @@ spring:
       - optional:file:./backend/.env[.properties]
   application:
     name: luxiango-backend
+  datasource:
+    url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/luxiango?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8}
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+    hikari:
+      maximum-pool-size: 16
+      connection-timeout: 5000
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:6}
+      timeout: 2s
+      connect-timeout: 2s
   threads:
     virtual:
       enabled: true
@@ -26,3 +41,15 @@ luxiango:
   request-timeout: ${REQUEST_TIMEOUT:125s}
   idle-timeout: 130s
   heartbeat-interval: 10s
+  platform:
+    bootstrap-username: ${ADMIN_BOOTSTRAP_USERNAME:admin}
+    bootstrap-password: ${ADMIN_BOOTSTRAP_PASSWORD:}
+    cookie-secure: ${COOKIE_SECURE:true}
+    redis-namespace: ${REDIS_NAMESPACE:}
+    wechat-app-id: ${WECHAT_APP_ID:}
+    wechat-app-secret: ${WECHAT_APP_SECRET:}
+    wechat-base-url: ${WECHAT_BASE_URL:https://api.weixin.qq.com}
+    wechat-code-env: ${WECHAT_CODE_ENV:release}
+    wechat-code-check-path: ${WECHAT_CODE_CHECK_PATH:true}
+    chelaile-base-url: ${CHELAILE_BASE_URL:http://127.0.0.1:8787}
+    chelaile-api-key: ${CHELAILE_API_KEY:}

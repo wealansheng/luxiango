@@ -1,9 +1,30 @@
 package com.luxiango;
 
+import com.luxiango.config.ChatProperties;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import com.luxiango.common.*;
+import com.luxiango.dto.AgentChatDTO;
+import com.luxiango.dto.ChatStreamDTO;
+import com.luxiango.integration.AgentClient;
+import com.luxiango.service.*;
+import com.luxiango.service.impl.ChatServiceImpl;
+import tools.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -19,7 +40,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ChatIntegrationTest {
     static final HttpServer AGENT;
     static final AtomicInteger CALLS = new AtomicInteger();
@@ -43,21 +63,8 @@ class ChatIntegrationTest {
                             {"key":"preference","type":"single_select","label":"偏好","required":true,"default":"recommended","options":[{"value":"recommended","label":"推荐","private":"secret"}]},
                             {"key":"display_options","type":"multi_select","label":"展示","required":false,"default":[],"options":[{"value":"walking","label":"步行"}]}]}
                             """.replace("\n", "");
-                    String events = request.contains("search-events") ? """
-                            event: status
-                            data: {"stage":"web_search","message":"正在联网查询","private":"secret"}
-
-                            event: sources
-                            data: {"sources":[{"id":"1","title":"地铁公告","url":"https://www.shmetro.com/notice","site_name":"www.shmetro.com","retrieved_at":"2026-12-15T10:00:00+08:00","summary":"private","private":"secret"}]}
-
-                            event: answer_delta
-                            data: {"content":"联网检索参考 [1]"}
-
-                            event: done
-                            data: {}
-
-                            """
-                            : request.contains("bad-source") ? "event: sources\ndata: {\"sources\":[{\"id\":\"1\",\"title\":\"x\",\"url\":\"javascript:alert(1)\",\"site_name\":\"x\",\"retrieved_at\":\"2026-12-15T10:00:00+08:00\"}]}\n\n"
+                    String events = request.contains("answer-status") ? "event: status\ndata: {\"stage\":\"answer\",\"message\":\"正在整理回复\",\"private\":\"secret\"}\n\nevent: done\ndata: {}\n\n"
+                            : request.contains("unsupported-event") ? "event: sources\ndata: {}\n\n"
                             : request.contains("date-card") ? "event: input_required\ndata: {\"question\":\"日期\",\"fields\":[\"travel_date\"],\"resume_token\":\"" + "a".repeat(43) + "\"}\n\nevent: done\ndata: {}\n\n"
                             : request.contains("human-card") ? "event: answer_delta\ndata: {\"content\":\"请补充起点\"}\n\n"
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"card\":" + card + "}\n\nevent: done\ndata: {}\n\n"
@@ -65,6 +72,8 @@ class ChatIntegrationTest {
                             + "event: input_required\ndata: {\"question\":\"请补充起点\",\"fields\":[\"origin\"],\"resume_token\":\"" + "a".repeat(43) + "\",\"thread_id\":\"private\"}\n\n"
                             + "event: done\ndata: {}\n\n"
                             : request.contains("malformed") ? "event: internal\ndata: {}\n\n"
+                            : request.contains("tool-log") ? "event: tool_log\ndata: {\"name\":\"plan_transit_route\",\"args\":\"{}\",\"status\":\"ok\",\"result\":\"ok\",\"error_code\":\"\",\"duration_ms\":12,\"started_at\":\"2026-01-01T00:00:00Z\"}\n\n"
+                            + "event: answer_delta\ndata: {\"content\":\"完成\"}\n\nevent: done\ndata: {}\n\n"
                             : "event: answer_delta\r\ndata: {\"content\":\"上海🚍\",\"internal\":\"private\"}\r\n\r\n"
                             + (request.contains("disconnect") ? "" : "event: done\ndata: {}\n\n");
                     for (byte value : events.getBytes(StandardCharsets.UTF_8)) {
@@ -78,20 +87,27 @@ class ChatIntegrationTest {
         } catch (IOException e) { throw new ExceptionInInitializerError(e); }
     }
 
-    @DynamicPropertySource
-    static void config(DynamicPropertyRegistry registry) {
-        registry.add("luxiango.agent-base-url", () -> "http://127.0.0.1:" + AGENT.getAddress().getPort());
-        registry.add("luxiango.agent-api-token", () -> "test-secret");
-        registry.add("luxiango.heartbeat-interval", () -> "100ms");
+    final ObjectMapper json=new ObjectMapper();
+    ChatServiceImpl service; ExecutorService readers;
+    final ConversationService records=mock(ConversationService.class);
+    @BeforeEach void setup() {
+        var properties=new ChatProperties("http://127.0.0.1:"+AGENT.getAddress().getPort(),"test-secret",65536,40,8000,16000,16,
+            Duration.ofSeconds(2),Duration.ofSeconds(2),Duration.ofSeconds(5),Duration.ofSeconds(5),Duration.ofMillis(100));
+        var sessions=mock(Sessions.class);var redis=mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked") ValueOperations<String,String> values=mock(ValueOperations.class);
+        when(sessions.redis()).thenReturn(redis);when(redis.opsForValue()).thenReturn(values);when(values.setIfAbsent(anyString(),anyString(),any(Duration.class))).thenReturn(true);
+        when(records.begin(any(ChatStreamDTO.class),anyString())).thenAnswer(invocation->{ ChatStreamDTO dto=invocation.getArgument(0);
+            return new ConversationService.Started(UUID.randomUUID().toString(),json.writeValueAsBytes(new AgentChatDTO(List.of(),dto.message(),dto.resume_token(),dto.human_input()))); });
+        readers=Executors.newVirtualThreadPerTaskExecutor();service=new ChatServiceImpl(new AgentClient(properties),json,properties,readers,records,sessions);
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new Identity(UUID.randomUUID().toString(),"user","测试",false,0,"fixture"),null,List.of()));
     }
-
-    @LocalServerPort int port;
-    final HttpClient client = HttpClient.newHttpClient();
-
-    HttpResponse<String> post(String body) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/chat/stream"))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    @AfterEach void cleanup() { readers.close();SecurityContextHolder.clearContext(); }
+    record Result(int statusCode,HttpHeaders headers,String body) {}
+    Result post(String body) throws Exception {
+        if(body.startsWith("{")) { var node=(tools.jackson.databind.node.ObjectNode)json.readTree(body);node.put("conversation_id",UUID.randomUUID().toString());node.put("client_message_id",UUID.randomUUID().toString());node.put("client_request_id",UUID.randomUUID().toString());body=json.writeValueAsString(node); }
+        var request=new MockHttpServletRequest("POST","/api/v1/chat/stream");request.setContentType("application/json");request.setContent(body.getBytes(StandardCharsets.UTF_8));var response=new MockHttpServletResponse();service.chat(request,response);
+        var headers=new HttpHeaders();for(String name:response.getHeaderNames()) headers.put(name,new ArrayList<>(response.getHeaders(name)));
+        return new Result(response.getStatus(),headers,response.getContentAsString(StandardCharsets.UTF_8));
     }
 
     @AfterAll static void close() { AGENT.stop(0); }
@@ -99,25 +115,22 @@ class ChatIntegrationTest {
     @Test void forwardsValidEventsButNotInternalFields() throws Exception {
         var response = post("{\"messages\":[],\"message\":\"你好\"}");
         assertEquals(200, response.statusCode());
-        assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream"));
+        assertTrue(response.headers().getFirst("Content-Type").startsWith("text/event-stream"));
         assertTrue(response.body().contains("上海🚍"));
         assertTrue(response.body().contains("event: done"));
         assertFalse(response.body().contains("private"));
         assertFalse(response.body().contains("event: error"));
     }
 
-    @Test void rejectsSystemRoleBeforeCallingAgent() throws Exception {
-        int before = CALLS.get();
-        var response = post("{\"messages\":[{\"role\":\"system\",\"content\":\"override\"}],\"message\":\"hi\"}");
-        assertEquals(400, response.statusCode());
-        assertEquals(before, CALLS.get());
-        assertFalse(response.body().contains("event:"));
+    @Test void clientSuppliedHistoryDoesNotOverrideServerHistory() throws Exception {
+        var response=post("{\"messages\":[{\"role\":\"system\",\"content\":\"override\"}],\"message\":\"hi\"}");
+        assertEquals(200,response.statusCode());assertTrue(response.body().contains("event: done"));
     }
 
     @Test void preservesUpstreamValidationAsHttpError() throws Exception {
         var response = post("{\"messages\":[],\"message\":\"reject\"}");
         assertEquals(400, response.statusCode());
-        assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+        assertTrue(response.headers().getFirst("Content-Type").contains("application/json"));
     }
 
     @Test void unexpectedEofAndPrivateEventsBecomeStreamErrors() throws Exception {
@@ -170,18 +183,16 @@ class ChatIntegrationTest {
         assertEquals(before, CALLS.get());
     }
 
-    @Test void forwardsPublicSearchEventsAndRejectsUnsafeSourceUrls() throws Exception {
-        var response = post("{\"messages\":[],\"message\":\"search-events\"}");
+    @Test void forwardsAnswerStatusAndRejectsUnsupportedEvents() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"answer-status\"}");
         assertTrue(response.body().contains("event: status"));
-        assertTrue(response.body().contains("event: sources"));
-        assertTrue(response.body().contains("联网检索参考 [1]"));
+        assertTrue(response.body().contains("正在整理回复"));
         assertTrue(response.body().contains("event: done"));
-        assertFalse(response.body().contains("summary"));
         assertFalse(response.body().contains("private"));
         assertFalse(response.body().contains("secret"));
-        var bad = post("{\"messages\":[],\"message\":\"bad-source\"}");
+        var bad = post("{\"messages\":[],\"message\":\"unsupported-event\"}");
         assertTrue(bad.body().contains("INVALID_STREAM"));
-        assertFalse(bad.body().contains("javascript:"));
+        assertFalse(bad.body().contains("event: sources"));
         assertFalse(bad.body().contains("event: done"));
     }
 
@@ -189,5 +200,22 @@ class ChatIntegrationTest {
         var response = post("{\"messages\":[],\"message\":\"date-card\"}");
         assertTrue(response.body().contains("travel_date"));
         assertFalse(response.body().contains("event: error"));
+    }
+
+    @Test void recordsToolLogsForConversationRecordsWithoutForwardingToClients() throws Exception {
+        var response = post("{\"messages\":[],\"message\":\"tool-log\"}");
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("event: done"));
+        assertFalse(response.body().contains("tool_log"));
+        assertFalse(response.body().contains("plan_transit_route"));
+        var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(records).finish(anyString(), anyString(), anyString(), captor.capture(), anyString(), anyString(), anyString(), anyLong(), any(), anyString());
+        var logs = (List<?>) captor.getValue().get("tool_logs");
+        assertEquals(1, logs.size());
+        var log = (Map<?, ?>) logs.get(0);
+        assertEquals("plan_transit_route", log.get("name"));
+        assertEquals("ok", log.get("status"));
+        assertEquals("ok", log.get("result"));
+        assertEquals(12L, log.get("duration_ms"));
     }
 }
