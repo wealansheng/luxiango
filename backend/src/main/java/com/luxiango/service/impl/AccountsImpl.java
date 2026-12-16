@@ -10,7 +10,6 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 @Service
@@ -32,7 +31,6 @@ public class AccountsImpl implements Accounts, ApplicationRunner {
     }
     public String authenticate(String realm,String name,String secret) {
         String normalized=Credentials.username(name); Credentials.password(secret);
-        String table=realm.equals("admin")?"sys_admin":"app_user";
         var rows=db.credentials(realm,normalized);
         // A fixed BCrypt hash keeps missing-account checks on the same expensive path.
         String hash=rows.isEmpty() || rows.getFirst().get("password_hash")==null ? "$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW" : (String)rows.getFirst().get("password_hash");
@@ -54,7 +52,6 @@ public class AccountsImpl implements Accounts, ApplicationRunner {
         return id;
     }
     @Transactional public void changePassword(Identity identity,String oldSecret,String newSecret) {
-        String table=identity.realm().equals("admin")?"sys_admin":"app_user";
         var row=db.lockPassword(identity.realm(),identity.id());
         if(row.get("password_hash")==null || oldSecret==null || !passwords.matches(oldSecret,(String)row.get("password_hash"))) throw ApiException.bad("原密码错误；微信用户请先绑定用户名密码。");
         db.password(identity.realm(),identity.id(),passwords.encode(Credentials.password(newSecret)));

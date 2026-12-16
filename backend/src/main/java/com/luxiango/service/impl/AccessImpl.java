@@ -4,7 +4,6 @@ import com.luxiango.common.*;
 import com.luxiango.mapper.*;
 import com.luxiango.service.*;
 
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import java.util.*;
 

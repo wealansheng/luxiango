@@ -1,6 +1,6 @@
 # 腾讯地图规划与微信、H5 接入
 
-地图查询在 Python Agent 服务端执行。小程序和 H5 使用同一个聊天接口，不直接请求地图 WebService，不持有其密钥。正文和确认卡片不介绍内部服务商；地图产品自身的页面及公开网页来源保留真实名称。
+地图查询在 Python Agent 服务端执行。小程序和 H5 使用同一个聊天接口，不直接请求地图 WebService，不持有其密钥。正文和确认卡片不介绍内部服务商；地图产品自身的页面保留真实名称。
 
 ## 路由规则
 
@@ -36,7 +36,7 @@ TENCENT_MAP_TIMEOUT_SECONDS=8
 TENCENT_MAP_BUDGET_SECONDS=20
 ```
 
-模板默认关闭地图。启用但缺少密钥时 `/health/ready` 返回 503 和 `tencent_map:{enabled:true,configured:false}`；检查不会调用地图或消耗额度。密钥只放在 Agent 服务端，不配置到 H5、微信、Java 后端或聊天内容。
+模板默认关闭地图。启用但缺少密钥时 `/health/ready` 返回 503 和 `tencent_map:{enabled:true,configured:false}`；检查不会调用地图或消耗额度。`/health/ready` 同时返回 `tencent_map.status`、按 `place_search`/`transit` 分端点的最近调用状态、`checked_at` 以及是否启用/已配置；这些状态只来自最近 15 分钟内的真实请求结果，过期后回到 `not_checked`。管理后台“服务状态”读取该快照，不会为了显示状态发起新的地图请求。密钥只放在 Agent 服务端，不配置到 H5、微信、Java 后端或聊天内容。
 
 密钥需具备腾讯位置服务 WebService 的地点搜索与公交路线权限，并在控制台配置适合服务器部署的访问限制。当前按 Key 鉴权，不实现 SK 签名；如果该 Key 强制要求 SK 验证，应先按部署要求补充签名适配，不能当作已支持。额度及商业授权以自己的账号设置和服务条款为准。
 
