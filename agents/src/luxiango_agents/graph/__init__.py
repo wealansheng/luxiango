@@ -14,12 +14,8 @@ from pydantic import ValidationError
 from ..config import Settings
 from ..errors import ChatError
 from ..events import BusinessEvent
-<<<<<<< HEAD
-from ..stage_agents import StageAgent
-=======
 from ..route_event import public_route
-from ..prompts import ANSWER_PROMPT, SYSTEM_PROMPT
->>>>>>> dev
+from ..stage_agents import StageAgent
 from ..schemas import ChatRequest
 from ..tool_log import ToolLog, publish
 from ..usage import record_tool, token_usage_callback
@@ -38,19 +34,11 @@ class State(TypedDict):
     next_step: str
     pending_input: dict | None
     unanswered_calls: list[dict]
-<<<<<<< HEAD
-    web_requests: list[dict]
-    evidence: list[dict]
-    search_calls: int
-    search_seconds: float
-    has_traffic_facts: bool
-    search_failure: str
     analysis: dict
     integration: dict
     active_agent: str
     stage_steps: dict[str, int]
     stage_feedback: dict[str, list[BaseMessage]]
-=======
     route_requested: bool
     route_result: dict | None
     route_notice: str
@@ -58,25 +46,18 @@ class State(TypedDict):
     draft_reply: str
     reviewed_reply: str
     review_attempts: int
->>>>>>> dev
 
 
 class ChatGraph:
     # Agent 通过结构化工具调用自主决定是否追问；图仅验证协议并执行暂停或业务调用。
-<<<<<<< HEAD
-    def __init__(self, model, tools: list, settings: Settings, web_provider: WebSearchProvider | None = None):
+    def __init__(self, model, tools: list, settings: Settings,
+                 *, reply_reviewer=None):
         tool_map = {tool.name: tool for tool in tools}
         human_tool = tool_map.get("request_human_input")
         human_tools = [human_tool] if human_tool is not None else []
         self.agents = {name: StageAgent(name, model, tools if name == "plan" else human_tools)
                        for name in ("analyze", "plan", "integrate", "answer")}
-=======
-    def __init__(self, model, tools: list, settings: Settings,
-                 *, reply_reviewer=None):
-        planner = model.bind_tools(tools)
-        tool_map = {tool.name: tool for tool in tools}
         reply_reviewer = reply_reviewer or RouteReplyReviewer(model)
->>>>>>> dev
 
         async def invoke_agent(name: str, state: State):
             # 每个角色单独限额，正常四阶段调用不会挤占业务工具或规划额度。
@@ -85,14 +66,12 @@ class ChatGraph:
                 raise ChatError("PLANNING_LIMIT", "Agent 连续处理未能完成，请重新发送需求。")
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
-<<<<<<< HEAD
             handoff = {"analysis": state["analysis"], "integration": state["integration"],
-                       "evidence": state["evidence"], "search_note": state["search_failure"],
-                       "capability_hint": capability_hint(latest) if isinstance(latest, str) else None,
-                       "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"],
-                       "remaining_search_calls": settings.web_search_max_calls - state["search_calls"]}
+                       "verified_route": state["route_result"], "route_notice": state["route_notice"],
+                       "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"]}
             result = await self.agents[name].ainvoke(messages, handoff, state["stage_feedback"].get(name, []))
-            return result, {"active_agent": name, "stage_steps": {**state["stage_steps"], name: steps + 1}}
+            return result, {"active_agent": name, "stage_steps": {**state["stage_steps"], name: steps + 1},
+                            "route_requested": state["route_requested"] or isinstance(latest, str) and route_intent(latest)}
 
         async def structured_stage(name: str, state: State):
             result, update = await invoke_agent(name, state)
@@ -103,44 +82,27 @@ class ChatGraph:
                 if len(result.tool_calls) != 1 or result.tool_calls[0]["name"] != completion_name:
                     raise ValueError("阶段交接必须使用指定结构化工具")
                 data = schema.model_validate(result.tool_calls[0]["args"]).model_dump()
-                if name == "integrate":
-                    ids = {item["id"] for item in state["evidence"]}
-                    if any((fact["kind"] == "web" and not fact["source_ids"])
-                           or any(identifier not in ids for identifier in fact["source_ids"]) for fact in data["facts"]):
-                        raise ValueError("网页事实必须关联已有证据编号")
-                    if data["next_action"] == "replan" and not data["reason"].strip():
-                        raise ValueError("退回规划需要说明缺少的可查询信息")
+                if name == "integrate" and data["next_action"] == "replan" and not data["reason"].strip():
+                    raise ValueError("退回规划需要说明缺少的可查询信息")
             except (ValidationError, ValueError):
-                # 修复留在原角色，不把非法交接降级为可用分析或交给其他角色猜测。
-                note = f"阶段交接无效，请仅调用 {completion_name} 并满足字段契约；网页事实需已有来源，replan 需 reason。需要用户确认时仅调用 request_human_input。"
+                note = f"阶段交接无效，请仅调用 {completion_name} 并满足字段契约；replan 需 reason。需要用户确认时仅调用 request_human_input。"
                 feedback = [result, *[ToolMessage(tool_call_id=call["id"], content=note) for call in result.tool_calls]]
                 if not result.tool_calls:
                     feedback.append(SystemMessage(content=note))
                 return {**update, "stage_feedback": {**state["stage_feedback"], name: feedback}, "next_step": name}
             key = "analysis" if name == "analyze" else "integration"
             return {**update, key: data, "stage_feedback": {**state["stage_feedback"], name: []},
-                    "next_step": "plan" if name == "analyze" or data["next_action"] == "replan" else "answer"}
+                    "next_step": "plan" if name == "analyze" or data["next_action"] == "replan" else "draft_answer"}
 
         async def analyze(state: State):
             return await structured_stage("analyze", state)
 
         async def integrate(state: State):
-            # 配置缺失是确定的运行状态，不需要模型反复确认或伪造证据。
-            if (state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]
-                    and (not settings.web_search_enabled or web_provider is None)):
-                return {"next_step": "answer"}
             return await structured_stage("integrate", state)
 
         async def plan(state: State):
             result, update = await invoke_agent("plan", state)
-            return {**update, "messages": [result],
-                    "next_step": "gate" if result.tool_calls else "integrate"}
-=======
-            result = await planner.ainvoke(messages)
-            return {"messages": [result], "planning_steps": steps + 1,
-                    "route_requested": state["route_requested"] or isinstance(latest, str) and route_intent(latest),
-                    "next_step": "gate" if result.tool_calls else "answer"}
->>>>>>> dev
+            return {**update, "messages": [result], "next_step": "gate" if result.tool_calls else "integrate"}
 
         async def gate(state: State):
             calls = state["messages"][-1].tool_calls
@@ -159,24 +121,15 @@ class ChatGraph:
                         status = "invalid_arguments" if name == "request_human_input" else "skipped"
                         publish(ToolLog(name, call.get("args")).event(status, result={"status": status, "message": message}))
                     results = [ToolMessage(tool_call_id=call["id"], content=json.dumps({
-<<<<<<< HEAD
-                        "status": "invalid_arguments", "message": "人机交互结构无效：只发起一个 request_human_input，使用支持的控件、唯一字段和有效选项，条件项只能依赖前面的单选。其他调用未执行。"}, ensure_ascii=False)) for call in calls]
-                    return {"messages": results, "next_step": state["active_agent"]}
-=======
                         "status": "invalid_arguments", "message": message}, ensure_ascii=False)) for call in calls]
-                    return {"messages": results, "next_step": "plan"}
->>>>>>> dev
+                    return {"messages": results, "next_step": state["active_agent"]}
                 # 同批的业务调用全部延后，不能在用户确认之前产生外部副作用。
                 record_tool("request_human_input", "human:" + asks[0]["id"])
                 publish(ToolLog("request_human_input", asks[0]["args"]).event("ok", result={"status": "waiting_for_user"}))
                 return {"pending_input": pending, "unanswered_calls": calls,
-<<<<<<< HEAD
-                        "web_requests": [], "next_step": "human_input"}
+                        "next_step": "human_input"}
             if any(call["name"] not in self.agents[state["active_agent"]].tool_names for call in calls):
                 raise ChatError("INVALID_TOOL_CALL", "当前 Agent 无权执行该查询，请重新发送需求。")
-=======
-                        "next_step": "human_input"}
->>>>>>> dev
             return {"next_step": "tools"}
 
         async def human_input(state: State):
@@ -202,17 +155,11 @@ class ChatGraph:
             messages.extend([AIMessage(content=pending["question"]), HumanMessage(content=summary)])
             # 用户回复后重新由 Agent 决定下一步，可以继续追问、调用任意业务工具或直接回答。
             # 用户提供新信息即开始新一轮执行；不能把此前的确认、查询和修正次数持续累计。
-<<<<<<< HEAD
             return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "analyze",
-                    "tool_calls": 0, "search_calls": 0, "search_seconds": 0,
-                    "analysis": {}, "integration": {}, "stage_steps": {}, "stage_feedback": {}}
-=======
-            return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "plan",
-                    "tool_calls": 0, "planning_steps": 0,
+                    "tool_calls": 0, "analysis": {}, "integration": {}, "stage_steps": {}, "stage_feedback": {},
                     "route_requested": state["route_requested"], "route_result": None, "map_attempts": [],
                     "route_notice": "",
                     "draft_reply": "", "reviewed_reply": "", "review_attempts": 0}
->>>>>>> dev
 
         async def execute_tools(state: State):
             calls = state["messages"][-1].tool_calls
@@ -304,29 +251,20 @@ class ChatGraph:
                 route_finished = route_finished or name in {"plan_transit_route", "plan_map_route"}
                 if value.get("status") == "invalid_arguments" or value.get("status") == "needs_clarification" and value.get("reason") != "place_not_found":
                     needs_planning = True
-<<<<<<< HEAD
-            return {"messages": results, "tool_calls": count, "web_requests": web_requests, "has_traffic_facts": has_facts,
-                    "next_step": "plan" if needs_planning else "web_search" if web_requests else "integrate" if route_finished else "plan"}
-=======
             return {"messages": results, "tool_calls": count, "route_requested": route_requested, "route_result": route_result, "map_attempts": map_attempts,
                     "route_notice": route_notice,
-                    "next_step": "plan" if needs_planning else "answer" if route_finished else "plan"}
->>>>>>> dev
-
-        def answer_messages(state: State):
-            return [*state["messages"], SystemMessage(content=ANSWER_PROMPT)]
+                    "next_step": "plan" if needs_planning else "integrate" if route_finished else "plan"}
 
         async def draft_answer(state: State):
             if state["route_requested"] and state["route_result"] is None:
                 return {"reviewed_reply": state["route_notice"] or safe_route_reply(None), "next_step": "answer"}
-            messages = answer_messages(state)
-            if state["route_requested"]:
-                messages.append(SystemMessage(content="仅描述本轮已核验的可用路线，逐一核对用户已明确的要求；回复必须说明这是查询时刻的估算方案，不是实时到站保证，不承诺当前一定赶得上。"))
-            if state["review_attempts"]:
-                messages.append(SystemMessage(content="上一版路线回复未通过可行性检查。仅使用实际返回的当前可用路线，核对用户要求、线路和上下车站，不新增方案，不声称保证实时可乘或按未来时刻规划。"))
-            result = await model.ainvoke(messages)
-            draft = result.content if isinstance(result.content, str) and not result.tool_calls else ""
-            return {"draft_reply": draft, "next_step": "review_answer"}
+            result, update = await invoke_agent("answer", state)
+            if any(call["name"] != "request_human_input" for call in result.tool_calls):
+                raise ChatError("INVALID_TOOL_CALL", "回复阶段只能请求用户确认，请重新发送需求。")
+            if result.tool_calls:
+                return {**update, "messages": [result], "next_step": "gate"}
+            draft = result.content if isinstance(result.content, str) else ""
+            return {**update, "draft_reply": draft, "next_step": "review_answer"}
 
         async def review_answer(state: State):
             # Draft/review node model chunks stay private; only the final answer node can publish text.
@@ -343,30 +281,19 @@ class ChatGraph:
             if not state["route_requested"]:
                 return {"review_attempts": attempts, "reviewed_reply": "暂时无法核实这条回复中的出行建议，不能将未经路线查询确认的内容作为可行方案推荐。请明确城市、起终点和出发时间后重试。", "next_step": "answer"}
             if attempts < 2:
-                return {"review_attempts": attempts, "next_step": "draft_answer"}
+                return {"review_attempts": attempts, "next_step": "draft_answer",
+                        "stage_feedback": {**state["stage_feedback"], "answer": [SystemMessage(content=
+                            "上一版回复未通过可行性检查。仅使用已核验路线，核对用户要求、线路、上下车站，说明这是查询时刻估算，不保证实时可乘或未来班次。") ]}}
             return {"review_attempts": attempts, "route_result": None,
                     "reviewed_reply": "暂时无法确认查询到的方案符合你的出行条件，不能作为可行路线推荐。请补充或调整出发时间、起终点或出行要求后重试。",
                     "next_step": "answer"}
 
         async def answer(state: State):
-<<<<<<< HEAD
-            # 明确的服务未配置属于运行状态，直接说明；业务证据不足交给 Agent 继续发起 HITL。
-            if (state["search_failure"] and not state["evidence"] and not state["has_traffic_facts"]
-                    and (not settings.web_search_enabled or web_provider is None)):
-                text = state["search_failure"]
-                # 返回的 AIMessage 会进入 messages 流，不能再经 custom 通道发送同一文本。
-                return {"messages": [AIMessage(content=text)], "next_step": "done"}
-            result, update = await invoke_agent("answer", state)
-            if any(call["name"] != "request_human_input" for call in result.tool_calls):
-                raise ChatError("INVALID_TOOL_CALL", "回复阶段只能请求用户确认，请重新发送需求。")
-            return {**update, "messages": [result], "next_step": "gate" if result.tool_calls else "done"}
-=======
             if state["route_requested"]:
                 route = public_route(state["route_result"]) if state["route_result"] is not None else None
                 if route is not None:
                     get_stream_writer()(BusinessEvent("route", route))
             return {"messages": [AIMessage(content=state["reviewed_reply"])]}
->>>>>>> dev
 
         # 只有最终回答节点的文本对外流出；规划和工具内部消息不会直接暴露给页面。
         builder = StateGraph(State)
@@ -377,38 +304,26 @@ class ChatGraph:
         builder.add_node("human_input", human_input)
         builder.add_node("tools", execute_tools)
         builder.add_node("answer", answer)
-<<<<<<< HEAD
-        builder.add_node("web_search", web_search)
-        builder.add_edge("web_search", "integrate")
+        builder.add_node("draft_answer", draft_answer)
+        builder.add_node("review_answer", review_answer)
+        builder.add_conditional_edges("draft_answer", lambda state: state["next_step"],
+                                      {"gate": "gate", "answer": "answer", "review_answer": "review_answer"})
+        builder.add_conditional_edges("review_answer", lambda state: state["next_step"],
+                                      {"answer": "answer", "draft_answer": "draft_answer"})
         builder.add_edge(START, "analyze")
         builder.add_conditional_edges("analyze", lambda state: state["next_step"],
                                       {"gate": "gate", "analyze": "analyze", "plan": "plan"})
         builder.add_conditional_edges("plan", lambda state: state["next_step"],
                                       {"gate": "gate", "integrate": "integrate"})
         builder.add_conditional_edges("integrate", lambda state: state["next_step"],
-                                      {"gate": "gate", "integrate": "integrate", "plan": "plan", "answer": "answer"})
+                                      {"gate": "gate", "integrate": "integrate", "plan": "plan", "draft_answer": "draft_answer"})
         builder.add_conditional_edges("gate", lambda state: state["next_step"],
-                                      {name: name for name in ("tools", "human_input", "analyze", "plan", "integrate", "answer")})
+                                      {**{name: name for name in ("tools", "human_input", "analyze", "plan", "integrate")},
+                                       "answer": "draft_answer"})
         builder.add_conditional_edges("tools", lambda state: state["next_step"],
-                                      {"plan": "plan", "integrate": "integrate", "web_search": "web_search"})
+                                      {"plan": "plan", "integrate": "integrate"})
         builder.add_edge("human_input", "analyze")
-        builder.add_conditional_edges("answer", lambda state: state["next_step"], {"gate": "gate", "done": END})
-=======
-        builder.add_node("draft_answer", draft_answer)
-        builder.add_node("review_answer", review_answer)
-        builder.add_conditional_edges("draft_answer", lambda state: state["next_step"],
-                                      {"answer": "answer", "review_answer": "review_answer"})
-        builder.add_conditional_edges("review_answer", lambda state: state["next_step"],
-                                      {"answer": "answer", "draft_answer": "draft_answer"})
-        builder.add_edge(START, "plan")
-        builder.add_conditional_edges("plan", lambda state: state["next_step"],
-                                      {"gate": "gate", "answer": "draft_answer", "human_input": "human_input"})
-        builder.add_conditional_edges("gate", lambda state: state["next_step"], {"tools": "tools", "human_input": "human_input", "plan": "plan"})
-        builder.add_conditional_edges("tools", lambda state: state["next_step"],
-                                      {"plan": "plan", "answer": "draft_answer", "human_input": "human_input"})
-        builder.add_edge("human_input", "plan")
         builder.add_edge("answer", END)
->>>>>>> dev
         self.checkpointer = InMemorySaver()
         self.graph = builder.compile(checkpointer=self.checkpointer)
         self.settings = settings
@@ -441,27 +356,17 @@ class ChatGraph:
                 return
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
             input_value = Command(resume={"values": values} if values is not None else request.message) if request.resume_token else {
-<<<<<<< HEAD
                 "messages": messages, "tool_calls": 0, "next_step": "analyze",
-                "pending_input": None, "unanswered_calls": [], "web_requests": [], "evidence": [], "search_calls": 0, "search_seconds": 0,
-                "has_traffic_facts": False, "search_failure": "", "analysis": {}, "integration": {},
-                "active_agent": "analyze", "stage_steps": {}, "stage_feedback": {},
-=======
-                "messages": messages, "tool_calls": 0, "planning_steps": 0, "next_step": "plan",
                 "pending_input": None, "unanswered_calls": [],
+                "analysis": {}, "integration": {}, "active_agent": "analyze", "stage_steps": {}, "stage_feedback": {},
                 "route_requested": False, "route_result": None, "map_attempts": [],
                 "route_notice": "",
                 "draft_reply": "", "reviewed_reply": "", "review_attempts": 0,
->>>>>>> dev
             }
             async for mode, payload in self.graph.astream(
                 input_value, config={"configurable": {"thread_id": thread_id},
                                      "callbacks": [token_usage_callback],
-<<<<<<< HEAD
                                      "recursion_limit": self.settings.max_planning_steps * 10 + 16},
-=======
-                                     "recursion_limit": self.settings.max_planning_steps * 3 + 16},
->>>>>>> dev
                 stream_mode=["messages", "updates", "custom"],
             ):
                 if mode == "custom" and isinstance(payload, BusinessEvent):

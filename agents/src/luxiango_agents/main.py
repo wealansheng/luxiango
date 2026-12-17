@@ -39,7 +39,7 @@ def failure(status: int, code: str, message: str) -> JSONResponse:
 
 
 async def while_connected(stream, request):
-    """独立监听断线，等待模型或搜索期间也能取消，不必等到下一段回复到达。"""
+    """独立监听断线，等待模型或地图期间也能取消，不必等到下一段回复到达。"""
     async def watch_disconnect():
         while not await request.is_disconnected():
             await asyncio.sleep(0.2)
@@ -66,7 +66,7 @@ async def while_connected(stream, request):
 
 def create_app(settings: Settings | None = None, graph=None, reporter=None) -> FastAPI:
     configure_logging()
-    # 支持注入配置、图和用量回传器，离线测试可替换外部能力而不触发真实模型或搜索调用。
+    # 支持注入配置、图和用量回传器，离线测试可替换外部能力而不触发真实模型或地图调用。
     settings = settings or Settings()
     semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
     reporter = reporter or RedisUsageReporter(settings)

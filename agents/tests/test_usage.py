@@ -21,11 +21,7 @@ from luxiango_agents.usage import (RequestUsage, TokenUsageCallback, UsageMiddle
                                    model_tokens)
 from test_human import ask_call
 from test_routing import PlanningModel, RoutingFixture
-<<<<<<< HEAD
-from test_web_search import SearchFixture, search_call
 from stage_fixtures import completion
-=======
->>>>>>> dev
 
 
 def with_usage(message, total):
@@ -162,39 +158,11 @@ class UsageApiTests(unittest.TestCase):
         self.assertNotIn("total_token", response.text)
         self.assertNotIn("内部规划", response.text)
 
-<<<<<<< HEAD
-    def test_answer_stage_clarification_emits_a_card_and_counts_both_model_calls(self):
-        decision = with_usage(ask_call("answer_confirmation"), 9)
-        decision.content = "不应作为正文发送的草稿"
-        response, report = self.request(PlanningModel(responses=[with_usage(AIMessage(content="准备回答"), 5), decision]), enabled=False)
-        self.assertEqual(report, {"total_token": 14, "search_count": 0})
-        self.assertIn("event: input_required", response.text)
-        self.assertEqual(response.text.count("event: answer_delta"), 1)
-        self.assertEqual(response.text.count("event: done"), 1)
-        self.assertNotIn("草稿", response.text)
-        self.assertNotIn("event: error", response.text)
-
-    def test_search_rewrite_and_failed_attempt_are_counted_without_inventing_tokens(self):
-        for web, expected in [(SearchFixture(pages=[]), 2), (SearchFixture(error=True), 1)]:
-            response, report = self.request(PlanningModel(responses=[with_usage(search_call(city="上海"), 8),
-                with_usage(ask_call("clarify"), 3)]), web)
-            self.assertEqual(report, {"total_token": 8 if web.error else 11, "search_count": expected})
-            self.assertIn("event: error" if web.error else "event: done", response.text)
-            if not web.error:
-                self.assertIn("event: input_required", response.text)
-
-    def test_human_pause_and_disabled_search_do_not_count_as_search_requests(self):
-        for message, enabled in [(ask_call("confirm"), True), (search_call(city="上海"), False)]:
-            response, report = self.request(PlanningModel(responses=[with_usage(message, 6)]), SearchFixture(), enabled=enabled)
-            self.assertEqual(report, {"total_token": 6, "search_count": 0})
-            self.assertIn("event: done", response.text)
-=======
     def test_human_pause_reports_only_the_model_tokens_used(self):
         response, report = self.request(PlanningModel(responses=[with_usage(ask_call("confirm"), 6)]))
         self.assertEqual(report, expected_report(6, models=1, tools={"request_human_input": 1}))
         self.assertIn("event: done", response.text)
         self.assertIn("event: tool_log", response.text)
->>>>>>> dev
 
     def test_real_openai_protocol_usage_chunk_is_requested_and_aggregated_without_a_server(self):
         requests = []
@@ -202,10 +170,14 @@ class UsageApiTests(unittest.TestCase):
             payload = json.loads(request.content)
             requests.append(payload)
             self.assertEqual(payload.get("stream_options"), {"include_usage": True})
-<<<<<<< HEAD
             names = {item["function"]["name"] for item in payload.get("tools", [])}
             completed = next((name for name in ("submit_analysis", "submit_integration") if name in names), None)
-            if completed:
+            if names == {"GeneralReplyDecision"}:
+                total = 13
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "review", "type": "function",
+                    "function": {"name": "GeneralReplyDecision", "arguments": json.dumps({"approved": True,
+                        "requires_route_evidence": False, "reason": "fixture approved"})}}]}
+            elif completed:
                 self.assertEqual(names, {completed, "request_human_input"})
                 total = 11 if completed == "submit_analysis" else 19
                 call = completion(completed).tool_calls[0]
@@ -218,14 +190,6 @@ class UsageApiTests(unittest.TestCase):
                 if not planning:
                     self.assertEqual(names, {"request_human_input"})
             chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
-=======
-            total = 17 if payload.get("tools") else 23
-            content = "内部规划" if payload.get("tools") else "你好"
-            chunk = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}]}
-            if payload.get("tool_choice", {}).get("function", {}).get("name") == "GeneralReplyDecision":
-                chunk["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [{"index": 0, "id": "review", "type": "function", "function": {
-                    "name": "GeneralReplyDecision", "arguments": json.dumps({"approved": True, "requires_route_evidence": False, "reason": "fixture approved"})}}]}
->>>>>>> dev
             final = {"id": f"fixture-{total}", "model": "fixture-model", "choices": [], "usage": {
                 "prompt_tokens": total - 1, "completion_tokens": 1, "total_tokens": total}}
             body = "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: " + json.dumps(final) + "\n\ndata: [DONE]\n\n"
@@ -237,13 +201,8 @@ class UsageApiTests(unittest.TestCase):
             response, report = self.request(model)
             self.assertIn("你好", response.text)
             self.assertNotIn("内部规划", response.text)
-<<<<<<< HEAD
-            self.assertEqual(len(requests), 4)
-            self.assertEqual(report, {"total_token": 70, "search_count": 0})
-=======
-            self.assertEqual(len(requests), 3)
-            self.assertEqual(report, expected_report(57, models=3))
->>>>>>> dev
+            self.assertEqual(len(requests), 5)
+            self.assertEqual(report, expected_report(83, models=5))
         finally:
             asyncio.run(async_client.aclose())
 

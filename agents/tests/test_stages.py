@@ -2,6 +2,8 @@
 import json
 import unittest
 from typing import Any
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
@@ -9,15 +11,17 @@ from pydantic import Field
 
 from luxiango_agents.config import Settings
 from luxiango_agents.errors import ChatError
+from luxiango_agents.events import BusinessEvent
 from luxiango_agents.graph import ChatGraph
 from luxiango_agents.graph.human import InputRequired
 from luxiango_agents.providers.chelaile import ChelaileProvider
+from luxiango_agents.providers.tencent import TencentMapProvider
 from luxiango_agents.schemas import ChatRequest
 from luxiango_agents.tools import create_tools
-from stage_fixtures import completion
+from stage_fixtures import completion, fixed_handoff
 from test_human import ask_call, route_call, text_field
 from test_routing import RoutingFixture
-from test_web_search import SearchFixture, search_call
+from test_tencent import MapFixture
 
 
 class RoleModel(FakeMessagesListChatModel):
@@ -40,6 +44,8 @@ class ScriptedAgents:
         self.logs = []
 
     def bind_tools(self, tools, **kwargs):
+        if kwargs.get("tool_choice") in {"RouteReplyDecision", "GeneralReplyDecision"}:
+            return fixed_handoff(tools)
         names = {item["name"] if isinstance(item, dict) else item.name for item in tools}
         role = ("analyze" if "submit_analysis" in names else "integrate" if "submit_integration" in names
                 else "plan" if "plan_transit_route" in names else "answer")
@@ -68,7 +74,7 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
             graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             output = await collect(graph)
         self.assertEqual([role for role, *_ in model.logs], ["analyze", "plan", "integrate", "answer"])
-        self.assertEqual("".join(output), "已根据确认信息回答。")
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "已根据确认信息回答。")
         self.assertNotIn("内部", "".join(output))
         titles = {"analyze": "你是分析 Agent", "plan": "你是规划 Agent", "integrate": "你是整合 Agent", "answer": "你是回答 Agent"}
         for role, messages, names in model.logs:
@@ -79,7 +85,7 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(titles[other], system[0])
             self.assertIn("只要拿不准", system[0])
             if role != "plan":
-                self.assertFalse(names & {"plan_transit_route", "search_travel", "list_cities", "search_transit"})
+                self.assertFalse(names & {"plan_transit_route", "plan_map_route", "list_cities", "search_transit"})
         self.assertEqual(model.logs[0][2], {"submit_analysis", "request_human_input"})
         self.assertEqual(model.logs[2][2], {"submit_integration", "request_human_input"})
         self.assertEqual(model.logs[3][2], {"request_human_input"})
@@ -128,7 +134,7 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("plans", str(model.logs[4][1]))
         self.assertIn("地铁2号线", str(handoff(model.logs[-1][1])["integration"]))
         self.assertEqual(sum(request.url.path == "/v1/transit/plan" for request in traffic.calls), 1)
-        self.assertEqual("".join(output), "已根据确认信息回答。")
+        self.assertEqual("".join(item for item in output if isinstance(item, str)), "已根据确认信息回答。")
 
     async def test_invalid_analysis_stays_in_analysis_until_structured_handoff_is_valid(self):
         invalid = completion("submit_analysis", query_kind="invented", model_api_key="forbidden")
@@ -142,21 +148,21 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("forbidden", str(handoff(model.logs[2][1])))
         self.assertEqual("".join(output), "已根据确认信息回答。")
 
-    async def test_fake_source_ids_are_rejected_and_summary_is_repaired_in_integration(self):
-        model = ScriptedAgents(plan=[search_call(city="上海")], integrate=[
+    async def test_removed_web_facts_are_rejected_and_summary_is_repaired_in_integration(self):
+        model = ScriptedAgents(integrate=[
             completion("submit_integration", facts=[{"kind": "web", "text": "网页参考", "source_ids": ["99"]}]),
-            completion("submit_integration", facts=[{"kind": "web", "text": "网页参考", "source_ids": ["1"]}])])
-        traffic, web = RoutingFixture(), SearchFixture()
+            completion("submit_integration", facts=[{"kind": "general", "text": "现有查询不包含联网搜索"}])])
+        traffic = RoutingFixture()
         async with traffic.client() as client:
-            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None, web_search_enabled=True), web)
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
             output = await collect(graph)
         self.assertEqual([role for role, *_ in model.logs], ["analyze", "plan", "integrate", "integrate", "answer"])
-        self.assertEqual(handoff(model.logs[-1][1])["integration"]["facts"][0]["source_ids"], ["1"])
-        self.assertEqual(len(web.calls), 1)
+        self.assertEqual(handoff(model.logs[-1][1])["integration"]["facts"][0]["kind"], "general")
+        self.assertEqual(traffic.calls, [])
         self.assertNotIn("99", "".join(item for item in output if isinstance(item, str)))
 
     async def test_malformed_hitl_card_is_repaired_by_the_agent_that_created_it(self):
-        for role in ("analyze", "integrate"):
+        for role in ("analyze", "plan", "integrate", "answer"):
             model = ScriptedAgents(**{role: [ask_call("bad", [text_field("constructor")]),
                 ask_call("repaired", [text_field("address", "地址")])]})
             traffic = RoutingFixture()
@@ -166,6 +172,53 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(output[0].fields, ["address"])
             self.assertEqual([entry[0] for entry in model.logs][-2:], [role, role])
             self.assertEqual(traffic.calls, [])
+
+    async def test_map_fallback_is_handed_to_integration_and_answer_without_a_search_node(self):
+        traffic, maps = RoutingFixture(), MapFixture()
+        traffic.start = []
+        model = ScriptedAgents(plan=[route_call("route", city="上海", origin="人民广场", destination="虹桥火车站")],
+            integrate=[completion("submit_integration", facts=[{"kind": "traffic", "text": "地图核验的地铁2号线"}])],
+            answer=[AIMessage(content="乘坐地铁2号线，预计30分钟，为查询时刻估算，不保证实时到站。")])
+        async with traffic.client() as client, maps.client() as map_client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client), TencentMapProvider(map_client, "fixture")),
+                              Settings(_env_file=None))
+            output = await collect(graph)
+        self.assertEqual([role for role, *_ in model.logs], ["analyze", "plan", "integrate", "answer"])
+        self.assertEqual(len(maps.calls), 3)
+        for _, messages, _ in model.logs[2:]:
+            verified = handoff(messages)["verified_route"]
+            self.assertEqual(verified["primary_reason"], "place_not_found")
+            self.assertEqual(verified["plans"][0]["duration_seconds"], 1800)
+        self.assertEqual(next(item.data for item in output if isinstance(item, BusinessEvent))["lines"], ["地铁2号线"])
+        self.assertNotIn("web_search", graph.graph.get_graph().nodes)
+        self.assertEqual(model.logs[1][2], {"list_cities", "search_transit", "plan_transit_route", "plan_map_route", "request_human_input"})
+
+    async def test_rejected_reply_retries_only_the_answer_role_and_preserves_verified_facts(self):
+        traffic = RoutingFixture()
+        reviewer = SimpleNamespace(review=AsyncMock(side_effect=[False, True]))
+        model = ScriptedAgents(plan=[route_call("route", city="上海", origin="人民广场", destination="虹桥火车站")],
+            answer=[AIMessage(content="虚构地铁999号线"), AIMessage(content="乘坐地铁2号线，约30分钟，不保证实时到站。")])
+        async with traffic.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None), reply_reviewer=reviewer)
+            output = await collect(graph)
+        self.assertEqual([role for role, *_ in model.logs], ["analyze", "plan", "integrate", "answer", "answer"])
+        self.assertEqual(reviewer.review.await_count, 2)
+        self.assertEqual(sum(request.url.path == "/v1/transit/plan" for request in traffic.calls), 1)
+        self.assertEqual(handoff(model.logs[-1][1])["verified_route"], handoff(model.logs[-2][1])["verified_route"])
+        self.assertIn("未通过", str(model.logs[-1][1][-1]))
+        self.assertNotIn("999", "".join(item for item in output if isinstance(item, str)))
+
+    async def test_removed_search_call_is_rejected_before_any_external_query(self):
+        model = ScriptedAgents(plan=[AIMessage(content="", tool_calls=[{
+            "name": "search_travel", "args": {"query": "上海攻略"}, "id": "obsolete-search", "type": "tool_call"}])])
+        traffic = RoutingFixture()
+        async with traffic.client() as client:
+            graph = ChatGraph(model, create_tools(ChelaileProvider(client)), Settings(_env_file=None))
+            with self.assertRaises(ChatError) as error:
+                await collect(graph)
+        self.assertEqual(error.exception.code, "INVALID_TOOL_CALL")
+        self.assertEqual(traffic.calls, [])
+        self.assertEqual(len(graph.checkpointer.storage), 0)
 
     async def test_stage_repair_budget_prevents_unstructured_loops_and_cleans_checkpoint(self):
         for role in ("analyze", "integrate"):

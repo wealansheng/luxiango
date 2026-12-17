@@ -14,14 +14,13 @@ class AnalysisResult(BaseModel):
     goal: str = Field(min_length=1, max_length=500)
     tasks: list[str] = Field(min_length=1, max_length=8)
     confirmed_context: list[str] = Field(default_factory=list, max_length=16)
-    query_kind: Literal["chat", "transit", "web", "mixed"]
+    query_kind: Literal["chat", "transit", "unsupported", "mixed"]
 
 
 class Fact(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["traffic", "web", "user", "general"]
+    kind: Literal["traffic", "user", "general"]
     text: str = Field(min_length=1, max_length=1600)
-    source_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
 class IntegrationResult(BaseModel):
@@ -41,7 +40,7 @@ COMPLETIONS = {
 
 
 def data_messages(name: str, data: dict):
-    """交接和网页资料使用配对工具消息承载，不能提升成系统指令。"""
+    """交接资料使用配对工具消息承载，不能提升成系统指令。"""
     identifier = uuid4().hex
     return [AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": identifier, "type": "tool_call"}]),
             ToolMessage(tool_call_id=identifier, name=name, content=json.dumps(data, ensure_ascii=False))]

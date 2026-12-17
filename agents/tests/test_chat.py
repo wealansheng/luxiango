@@ -121,16 +121,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 class PlannerModel(FakeListChatModel):
     def bind_tools(self, tools, **kwargs):
-<<<<<<< HEAD
         handoff = fixed_handoff(tools)
         return handoff if handoff is not None else self
-=======
-        if kwargs.get("tool_choice") == "GeneralReplyDecision":
-            return FakeMessagesListChatModel(responses=[AIMessage(content="", tool_calls=[{
-                "name": "GeneralReplyDecision", "id": "review", "args": {"approved": True,
-                "requires_route_evidence": False, "reason": "fixture approved"}}])])
-        return self
->>>>>>> dev
 
 
 class ToolPlannerModel(FakeMessagesListChatModel):

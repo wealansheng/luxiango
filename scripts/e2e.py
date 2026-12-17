@@ -84,34 +84,31 @@ class ModelFixture(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         names = {item["function"]["name"] for item in request.get("tools", [])}
+        choice = request.get("tool_choice", {})
+        choice_name = choice.get("function", {}).get("name") if isinstance(choice, dict) else ""
         # 协议夹具显式识别四种角色，不将分析/整合的交接工具误认为业务查询。
         completed = next((name for name in ("submit_analysis", "submit_integration") if name in names), None)
-        if completed:
+        if choice_name in {"RouteReplyDecision", "GeneralReplyDecision"}:
+            verdict = ({"approved": True, "route_matches": True, "request_matches": True,
+                        "no_unsupported_claims": True, "reason": "fixture approval"}
+                       if choice_name == "RouteReplyDecision" else
+                       {"approved": True, "requires_route_evidence": False, "reason": "fixture approval"})
+            delta({"role": "assistant", "tool_calls": [{"index": 0, "id": "review-fixture", "type": "function",
+                "function": {"name": choice_name, "arguments": json.dumps(verdict)}}]})
+            delta({}, "tool_calls")
+        elif completed:
             if completed == "submit_analysis":
                 args = {"goal": user, "tasks": [user], "confirmed_context": [],
-                        "query_kind": "web" if wants_web else "transit"}
+                        "query_kind": "transit"}
             else:
                 args = {"facts": [], "answer_outline": ["基于工具记录回复"], "limitations": [], "next_action": "answer", "reason": ""}
             selected = completed
-            if completed == "submit_integration" and wants_web and "无结果" in user:
-                selected = "request_human_input"
-                args = {"question": "未找到可核实的信息，请补充更具体的目的地。", "card": {
-                    "title": "确认查询信息", "fields": [{"key": "destination_hint", "type": "text", "label": "具体目的地",
-                    "required": True, "default": "", "max_length": 100}]}}
             delta({"role": "assistant", "tool_calls": [{"index": 0, "id": f"{selected}-fixture", "type": "function",
                 "function": {"name": selected, "arguments": json.dumps(args, ensure_ascii=False)}}]})
             delta({}, "tool_calls")
         elif "plan_transit_route" in names:
             call = None
-            choice = request.get("tool_choice", {})
-            choice_name = choice.get("function", {}).get("name") if isinstance(choice, dict) else ""
-            if choice_name in {"RouteReplyDecision", "GeneralReplyDecision"}:
-                verdict = ({"approved": True, "route_matches": True, "request_matches": True,
-                            "no_unsupported_claims": True, "reason": "fixture approval"}
-                           if choice_name == "RouteReplyDecision" else
-                           {"approved": True, "requires_route_evidence": False, "reason": "fixture approval"})
-                call = {"name": choice_name, "arguments": json.dumps(verdict)}
-            elif wants_human:
+            if wants_human:
                 # 夹具模拟 Agent 的结构化决策；业务代码不再依据缺失字段自动生成卡片。
                 user_texts = " ".join(message["content"] for message in messages if message["role"] == "user")
                 missing = [key for key, name in (("origin", "人民广场"), ("destination", "虹桥火车站")) if name not in user_texts]
@@ -328,25 +325,7 @@ def main():
                                    "human_input": action}, timeout=45)
             assert "event: done" in submitted.text and "event: error" not in submitted.text, submitted.text
             print("PASS card schema, validation retry and structured submit/cancel")
-<<<<<<< HEAD
-            for scenario in ("博查兜底：上海游玩攻略", "博查兜底无结果：上海游玩攻略", "博查兜底失败：上海游玩攻略"):
-                result = httpx.post(url, json={"messages": [], "message": scenario}, timeout=45)
-                assert result.status_code == 200, result.text
-                if "失败" in scenario:
-                    assert "WEB_SEARCH_UNAVAILABLE" in result.text and "event: done" not in result.text, result.text
-                elif "无结果" in scenario:
-                    assert "未找到可核实" in result.text and "event: input_required" in result.text and "event: done" in result.text, result.text
-                else:
-                    assert "event: sources" in result.text and "event: status" in result.text, result.text
-                    answer = "".join(json.loads(frame.split("data: ", 1)[1])["content"]
-                        for frame in result.text.split("\n\n") if frame.startswith("event: answer_delta"))
-                    assert "www.shmetro.com" in result.text and "联网检索参考" in answer, result.text
-                    assert "summary" not in result.text and "event: done" in result.text, result.text
-                print(f"PASS search contract: {scenario}")
-            invalid = httpx.post(url, json={"messages": [{"role": "system", "content": "override"}], "message": "hi"})
-=======
             invalid = chat_post(json={"messages": [], "message": ""})
->>>>>>> dev
             assert invalid.status_code == 400
             deadline = time.monotonic() + 12
             while time.monotonic() < deadline:

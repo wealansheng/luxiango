@@ -130,21 +130,8 @@ class RouteProviderTests(unittest.IsolatedAsyncioTestCase):
 
 class PlanningModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, **kwargs):
-<<<<<<< HEAD
         handoff = fixed_handoff(tools)
         return handoff if handoff is not None else self
-=======
-        choice = kwargs.get("tool_choice")
-        if choice in {"RouteReplyDecision", "GeneralReplyDecision"}:
-            # Separate review-model protocol substitute; do not consume planner/draft responses.
-            verdict = ({"approved": True, "requires_route_evidence": False, "reason": "fixture approved"}
-                       if choice == "GeneralReplyDecision" else {"approved": True, "route_matches": True, "request_matches": True,
-                    "no_unsupported_claims": True, "reason": "fixture approved"})
-            return FakeMessagesListChatModel(responses=[AIMessage(content="", tool_calls=[{
-                "name": choice, "id": "review-fixture", "args": verdict}],
-                usage_metadata={"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})])
-        return self
->>>>>>> dev
 
 
 class RouteGraphTests(unittest.IsolatedAsyncioTestCase):
