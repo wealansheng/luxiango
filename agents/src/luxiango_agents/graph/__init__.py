@@ -22,15 +22,18 @@ from ..usage import record_tool, token_usage_callback
 from ..tool_policy import ToolPolicy, ROUTE_TOOLS, executing_policy
 from ..human_schema import HumanInputRequest
 from ..location import executing_location
-from .routing import route_intent, route_key
+from ..streaming import text_deltas
+from .routing import route_intent, route_key, route_leg_key
 from .review import RouteReplyReviewer, feasible_route, safe_route_reply
 from .human import InputRequired, PendingInputs, submission_summary, validate_submission, validate_custom_values
+from .clarification import named_route, prepare_card, confirmed_inputs, apply_address_hints
 
 logger = logging.getLogger("luxiango.routing")
 
 
 # 每个线程只保存通用交互与执行状态，不保存固定的城市、起终点或偏好表单。
 class State(TypedDict):
+    confirmed_inputs: list[dict]
     location: dict | None
     tool_policy: dict | None
     messages: Annotated[list[BaseMessage], add_messages]
@@ -45,6 +48,7 @@ class State(TypedDict):
     stage_feedback: dict[str, list[BaseMessage]]
     route_requested: bool
     route_result: dict | None
+    route_results: list[dict]
     route_notice: str
     map_attempts: list[str]
     draft_reply: str
@@ -71,8 +75,10 @@ class ChatGraph:
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
             handoff = {"analysis": state["analysis"], "integration": state["integration"],
+                       "named_route": named_route(messages), "confirmed_inputs": state.get("confirmed_inputs", []),
                        "location_available": bool(state.get("location")),
                        "verified_route": state["route_result"], "route_notice": state["route_notice"],
+                       "verified_routes": [item["route"] for item in state.get("route_results", [])],
                        "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"]}
             policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
             result = await self.agents[name].ainvoke(messages, handoff, state["stage_feedback"].get(name, []), policy)
@@ -120,7 +126,14 @@ class ChatGraph:
                 try:
                     if len(asks) != 1:
                         raise ValueError("一次只能发起一个人机交互请求")
-                    pending = HumanInputRequest.model_validate(asks[0]["args"]).pending()
+                    request = HumanInputRequest.model_validate(asks[0]["args"])
+                    card, removed = prepare_card(request.card.model_dump(exclude_none=True), state["messages"])
+                    if not card["fields"]:
+                        note = "起终点名称已在用户原话中提供。不要重复填起点、终点或在查询前索要区位地址；缺城市时只问城市，已有城市时先交规划查询真实地点，再按返回候选让用户选择。"
+                        results = [ToolMessage(tool_call_id=call["id"], content=json.dumps({"status": "invalid_arguments", "message": note}, ensure_ascii=False)) for call in calls]
+                        return {"messages": results, "next_step": state["active_agent"]}
+                    question = "请确认" + "、".join(field["label"] for field in card["fields"]) + "。" if removed else request.question
+                    pending = HumanInputRequest.model_validate({"question": question, "card": card}).pending()
                     pending["tool_call_id"] = asks[0]["id"]
                 except (ValidationError, ValueError):
                     # 格式错误交给 Agent 在预算内修正，绝不退回预置业务表单。
@@ -134,7 +147,7 @@ class ChatGraph:
                     return {"messages": results, "next_step": state["active_agent"]}
                 # 同批的业务调用全部延后，不能在用户确认之前产生外部副作用。
                 record_tool("request_human_input", "human:" + asks[0]["id"])
-                publish(ToolLog("request_human_input", asks[0]["args"]).event("ok", result={"status": "waiting_for_user"}))
+                publish(ToolLog("request_human_input", {"question": pending["question"], "card": pending["card"]}).event("ok", result={"status": "waiting_for_user"}))
                 return {"pending_input": pending, "unanswered_calls": calls,
                         "next_step": "human_input"}
             if any(call["name"] not in self.agents[state["active_agent"]].tool_names for call in calls):
@@ -161,6 +174,7 @@ class ChatGraph:
                 result["values"] = values  # 保留数组等类型，不能只把人类可读摘要交还模型。
                 if custom_values:
                     result["custom_values"] = custom_values
+            inputs = confirmed_inputs(pending, values or {}, custom_values) if structured else []
             messages = [ToolMessage(tool_call_id=call["id"], content=json.dumps(result if call["id"] == pending["tool_call_id"] else {
                 "status": "skipped", "message": "等待用户确认期间未执行，请根据确认结果重新决定。"}, ensure_ascii=False))
                 for call in state["unanswered_calls"]]
@@ -168,6 +182,7 @@ class ChatGraph:
             # 用户回复后重新由 Agent 决定下一步，可以继续追问、调用任意业务工具或直接回答。
             # 用户提供新信息即开始新一轮执行；不能把此前的确认、查询和修正次数持续累计。
             return {"messages": messages, "pending_input": None, "unanswered_calls": [], "next_step": "analyze",
+                    "confirmed_inputs": [*state.get("confirmed_inputs", []), *inputs][-24:],
                     "tool_calls": 0, "analysis": {}, "integration": {}, "stage_steps": {}, "stage_feedback": {},
                     "route_requested": state["route_requested"], "route_result": None, "map_attempts": [],
                     "route_notice": "",
@@ -180,15 +195,18 @@ class ChatGraph:
             needs_planning = False
             count = state["tool_calls"]
             route_requested, route_result = state["route_requested"], state["route_result"]
+            route_results = list(state.get("route_results", []))
             route_notice = state["route_notice"]
             map_attempts = list(state["map_attempts"])
             policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
             for call in calls:
                 name = str(call.get("name", "unknown"))
-                if route_finished:
-                    message = "先处理已有规划结果，再决定是否需要其他查询。"
-                    results.append(ToolMessage(content=json.dumps({"status": "skipped", "message": message}, ensure_ascii=False), tool_call_id=call["id"]))
-                    publish(ToolLog(name, call.get("args")).event("skipped", result={"status": "skipped", "message": message}))
+                # Continue independent route legs, but defer unrelated queries and any
+                # further calls after a leg needs user confirmation or argument repair.
+                if route_finished and (name not in ROUTE_TOOLS or needs_planning):
+                    value = {"status": "skipped", "message": "路线查询已返回，请先核对现有结果并处理待确认信息，再决定其他查询。"}
+                    publish(ToolLog(name, call.get("args")).event("skipped", result=value))
+                    results.append(ToolMessage(tool_call_id=call["id"], content=json.dumps(value, ensure_ascii=False)))
                     continue
                 if policy and name in ROUTE_TOOLS:
                     preferred = policy.route_tool(tool_map, state["messages"])
@@ -206,6 +224,8 @@ class ChatGraph:
                     publish(ToolLog(name, call.get("args")).event("error", result={"status": "unavailable", "message": message}, error_code="INVALID_TOOL_CALL"))
                     raise ChatError("INVALID_TOOL_CALL", message)
                 args = call["args"]
+                if name in ROUTE_TOOLS:
+                    args = apply_address_hints(args, state.get("confirmed_inputs", []), named_route(state["messages"]))
                 log = ToolLog(name, args)
                 logged = False
                 try:
@@ -265,6 +285,16 @@ class ChatGraph:
                         if key not in map_attempts:
                             map_attempts.append(key)
                     route_result = feasible_route(value)
+                    leg_key = route_leg_key(args)
+                    position = next((index for index, item in enumerate(route_results) if item["key"] == leg_key), None)
+                    if route_result is not None:
+                        entry = {"key": leg_key, "route": route_result}
+                        if position is None:
+                            route_results.append(entry)
+                        else:
+                            route_results[position] = entry
+                    elif position is not None:
+                        route_results.pop(position)
                     route_notice = ("起点和终点是同一地点，无需乘坐公共交通。" if value.get("status") == "same_place" else value.get("message", "") if value.get("error_code") in {"MAP_QUOTA_EXCEEDED", "MAP_UNAVAILABLE", "MAP_TIMEOUT"} else "")
                     if route_result is not None:
                         value = route_result
@@ -281,11 +311,12 @@ class ChatGraph:
                 if value.get("status") == "invalid_arguments" or value.get("status") == "needs_clarification" and value.get("reason") != "place_not_found":
                     needs_planning = True
             return {"messages": results, "tool_calls": count, "route_requested": route_requested, "route_result": route_result, "map_attempts": map_attempts,
+                    "route_results": route_results,
                     "route_notice": route_notice,
                     "next_step": "plan" if needs_planning else "integrate" if route_finished else "plan"}
 
         async def draft_answer(state: State):
-            if state["route_requested"] and state["route_result"] is None:
+            if state["route_requested"] and not state.get("route_results"):
                 return {"reviewed_reply": state["route_notice"] or safe_route_reply(None), "next_step": "answer"}
             result, update = await invoke_agent("answer", state)
             if any(call["name"] != "request_human_input" for call in result.tool_calls):
@@ -298,8 +329,13 @@ class ChatGraph:
         async def review_answer(state: State):
             # Draft/review node model chunks stay private; only the final answer node can publish text.
             if state["route_requested"]:
-                approved = bool(state["draft_reply"]) and await reply_reviewer.review(
-                    state["draft_reply"], state["route_result"], state["messages"], [])
+                routes = [item["route"] for item in state.get("route_results", [])]
+                if len(routes) > 1:
+                    approved = bool(state["draft_reply"]) and await reply_reviewer.review_routes(
+                        state["draft_reply"], routes, state["messages"], [])
+                else:
+                    approved = bool(state["draft_reply"]) and await reply_reviewer.review(
+                        state["draft_reply"], routes[0] if routes else None, state["messages"], [])
             else:
                 approved = bool(state["draft_reply"]) and await reply_reviewer.review_general(
                     state["draft_reply"], state["messages"], [])
@@ -313,15 +349,16 @@ class ChatGraph:
                 return {"review_attempts": attempts, "next_step": "draft_answer",
                         "stage_feedback": {**state["stage_feedback"], "answer": [SystemMessage(content=
                             "上一版回复未通过可行性检查。仅使用已核验路线，核对用户要求、线路、上下车站，说明这是查询时刻估算，不保证实时可乘或未来班次。") ]}}
-            return {"review_attempts": attempts, "route_result": None,
+            return {"review_attempts": attempts, "route_result": None, "route_results": [],
                     "reviewed_reply": "暂时无法确认查询到的方案符合你的出行条件，不能作为可行路线推荐。请补充或调整出发时间、起终点或出行要求后重试。",
                     "next_step": "answer"}
 
         async def answer(state: State):
             if state["route_requested"]:
-                route = public_route(state["route_result"]) if state["route_result"] is not None else None
-                if route is not None:
-                    get_stream_writer()(BusinessEvent("route", route))
+                for item in state.get("route_results", []):
+                    route = public_route(item["route"])
+                    if route is not None:
+                        get_stream_writer()(BusinessEvent("route", route))
             return {"messages": [AIMessage(content=state["reviewed_reply"])]}
 
         # 只有最终回答节点的文本对外流出；规划和工具内部消息不会直接暴露给页面。
@@ -390,11 +427,12 @@ class ChatGraph:
             location_update = {"location": request.location.model_dump()} if request.location else {}
             input_value = Command(update={"tool_policy": policy, **location_update}, resume={"values": values, "custom_values": custom_values} if values is not None else request.message) if request.resume_token else {
                 "location": request.location.model_dump() if request.location else None,
+                "confirmed_inputs": [],
                 "tool_policy": policy,
                 "messages": messages, "tool_calls": 0, "next_step": "analyze",
                 "pending_input": None, "unanswered_calls": [],
                 "analysis": {}, "integration": {}, "active_agent": "analyze", "stage_steps": {}, "stage_feedback": {},
-                "route_requested": False, "route_result": None, "map_attempts": [],
+                "route_requested": False, "route_result": None, "route_results": [], "map_attempts": [],
                 "route_notice": "",
                 "draft_reply": "", "reviewed_reply": "", "review_attempts": 0,
             }
@@ -421,11 +459,13 @@ class ChatGraph:
                         continue
                     content = chunk.content
                     if isinstance(content, str) and content:
-                        yield content
+                        async for delta in text_deltas(content):
+                            yield delta
                     elif isinstance(content, list):
                         for block in content:
                             if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-                                yield block["text"]
+                                async for delta in text_deltas(block["text"]):
+                                    yield delta
         finally:
             # 只有真正暂停的线程保留检查点；完成、取消、异常和断线都清理执行状态。
             if not paused:

@@ -72,7 +72,7 @@ onShow(async () => {
   try { await restoreAccount(); if (session.conversationId && !session.busy) session.restore(await getConversation(session.conversationId)); }
   catch (error) { pageError.value = (error as Error).message; }
 });
-watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${!!turn.route}`).join(''), session.humanInput?.resume_token], async () => {
+watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.routes.length}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
   await nextTick();
   bottom.value = 'chat-bottom';
@@ -114,7 +114,7 @@ onUnload(() => { clearLocation(); session.dispose(); });
             <view class="assistant-label"><image class="assistant-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" /> 路享 Go</view>
             <MarkdownContent v-if="turn.assistant" :content="turn.assistant" />
             <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
-            <RouteCard v-if="turn.route" :route="turn.route" />
+            <RouteCard v-for="(route, leg) in turn.routes" :key="leg" :route="route" :leg="turn.routes.length > 1 ? leg + 1 : undefined" />
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>
               <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy" @tap="session.retry(turn.id)">重新发送 ↗</button>

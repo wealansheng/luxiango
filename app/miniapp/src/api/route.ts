@@ -26,6 +26,13 @@ export function parseRoute(value: unknown): RouteData {
     transfers: r.transfers, lines: [...r.lines] };
 }
 
+export function rememberRoute(routes: RouteData[], route: RouteData): RouteData[] {
+  const identity = (value: RouteData) => JSON.stringify([value.origin, value.destination]);
+  const index = routes.findIndex(item => identity(item) === identity(route));
+  if (index < 0) return [...routes, route];
+  return routes.map((item, position) => position === index ? route : item);
+}
+
 /** 固定腾讯地图 HTTPS URI，不接受服务端或模型提供任意外链，也不依赖小程序 URL/URLSearchParams。 */
 export function routeUrl(route: RouteData): string {
   const data = parseRoute(route);

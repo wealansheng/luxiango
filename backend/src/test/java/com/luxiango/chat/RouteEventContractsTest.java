@@ -32,6 +32,34 @@ class RouteEventContractsTest {
         assertEquals(1800.0, result.get("duration_seconds"));
     }
 
+    @Test void historyRetainsEveryLegAndReplacesRepeatedLegWithoutChangingOrder() throws Exception {
+        var first = RouteEventContracts.route(json.readTree(route));
+        var second = new java.util.LinkedHashMap<String, Object>(first);
+        second.put("origin", first.get("destination"));
+        second.put("destination", first.get("origin"));
+        var artifacts = new java.util.LinkedHashMap<String, Object>();
+        RouteEventContracts.remember(artifacts, first);
+        RouteEventContracts.remember(artifacts, second);
+        var updated = new java.util.LinkedHashMap<String, Object>(first);
+        updated.put("duration_seconds", 2400.0);
+        RouteEventContracts.remember(artifacts, updated);
+        assertEquals(java.util.List.of(updated, second), artifacts.get("routes"));
+        assertEquals(updated, artifacts.get("route"));
+        var persisted = json.readTree(json.writeValueAsString(artifacts));
+        assertEquals(2, persisted.get("routes").size());
+    }
+
+    @Test void existingLegacyArtifactIsRetainedWhenAnotherLegArrives() throws Exception {
+        var first = RouteEventContracts.route(json.readTree(route));
+        var second = new java.util.LinkedHashMap<String, Object>(first);
+        second.put("origin", first.get("destination"));
+        second.put("destination", first.get("origin"));
+        var artifacts = new java.util.LinkedHashMap<String, Object>();
+        artifacts.put("route", first);
+        RouteEventContracts.remember(artifacts, second);
+        assertEquals(java.util.List.of(first, second), artifacts.get("routes"));
+    }
+
     @Test void rejectsInvalidCoordinatesTypesUnitsAndPolicies() {
         for (String bad : new String[]{route.replace("31.228825", "100"), route.replace("121.474948", "181"),
             route.replace("1800", "0"), route.replace("1800", "\"1800\""), route.replace("less_walking", "invalid"),

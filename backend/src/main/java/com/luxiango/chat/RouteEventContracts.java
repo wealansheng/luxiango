@@ -8,6 +8,23 @@ import java.util.Set;
 
 /** 路线卡片只公开经核验的 GCJ-02 起终点与摘要，链接由前端固定模板生成。 */
 public final class RouteEventContracts {
+    /** Preserve every leg, replacing a repeated update for the same verified endpoints. */
+    @SuppressWarnings("unchecked")
+    public static void remember(Map<String,Object> artifacts, Map<String,?> route) {
+        var routes = new ArrayList<Map<String,?>>();
+        if (artifacts.get("routes") instanceof java.util.List<?> existing) {
+            for (Object item : existing) if (item instanceof Map<?,?> value) routes.add((Map<String,?>)value);
+        } else if (artifacts.get("route") instanceof Map<?,?> legacy) {
+            routes.add((Map<String,?>)legacy);
+        }
+        int index = -1;
+        for (int i=0;i<routes.size();i++) if (java.util.Objects.equals(routes.get(i).get("origin"), route.get("origin"))
+                && java.util.Objects.equals(routes.get(i).get("destination"), route.get("destination"))) { index=i; break; }
+        if (index >= 0) routes.set(index, route);
+        else { require(routes.size() < 40); routes.add(route); }
+        artifacts.put("routes",routes);
+        artifacts.put("route",route); // Legacy consumers can still read the latest route.
+    }
     public static Map<String, Object> route(JsonNode data) {
         require(data != null && data.isObject());
         var output = new LinkedHashMap<String, Object>();

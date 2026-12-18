@@ -309,8 +309,8 @@ onMounted(load);
           </template>
 
           <el-collapse style="margin-top:15px">
-            <el-collapse-item v-if="turn.artifacts.route" title="路线规划">
-              <pre class="detail-json">{{ JSON.stringify(turn.artifacts.route, null, 2) }}</pre>
+            <el-collapse-item v-for="(route, leg) in (turn.artifacts.routes || (turn.artifacts.route ? [turn.artifacts.route] : []))" :key="`route-${leg}`" :title="`路线规划 · 第 ${Number(leg) + 1} 段`">
+              <pre class="detail-json">{{ JSON.stringify(route, null, 2) }}</pre>
             </el-collapse-item>
             <el-collapse-item v-if="turn.artifacts.input_required" title="信息确认卡片">
               <pre class="detail-json">{{ JSON.stringify(turn.artifacts.input_required, null, 2) }}</pre>

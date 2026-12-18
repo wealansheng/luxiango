@@ -199,7 +199,10 @@ class UsageApiTests(unittest.TestCase):
             model = ChatOpenAI(model="fixture-model", api_key="fixture-only", base_url="https://fixture.invalid/v1",
                                streaming=True, stream_usage=True, http_async_client=async_client)
             response, report = self.request(model)
-            self.assertIn("你好", response.text)
+            deltas = [json.loads(frame.split("data: ", 1)[1])["content"] for frame in response.text.split("\n\n")
+                      if frame.startswith("event: answer_delta\n")]
+            self.assertEqual("".join(deltas), "你好")
+            self.assertGreater(len(deltas), 1)
             self.assertNotIn("内部规划", response.text)
             self.assertEqual(len(requests), 5)
             self.assertEqual(report, expected_report(83, models=5))

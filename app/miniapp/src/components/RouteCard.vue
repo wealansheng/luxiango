@@ -2,7 +2,7 @@
 import type { RouteData } from '../types/chat';
 import { routeUrl } from '../api/route';
 
-const props = defineProps<{ route: RouteData }>();
+const props = defineProps<{ route: RouteData; leg?: number }>();
 function open() {
   // #ifdef H5
   window.open(routeUrl(props.route), '_blank', 'noopener,noreferrer');
@@ -18,6 +18,7 @@ function copy() { uni.setClipboardData({ data: routeUrl(props.route) }); }
 
 <template>
   <view class="route-card">
+    <text v-if="leg" class="route-leg">第 {{ leg }} 段</text>
     <text class="route-title">{{ route.origin.name }} → {{ route.destination.name }}</text>
     <text v-if="route.lines.length" class="route-lines">{{ route.lines.join(' → ') }}</text>
     <text class="route-summary">约 {{ Math.ceil(route.duration_seconds / 60) }} 分钟 · 换乘 {{ route.transfers }} 次<text v-if="route.walking_distance_meters !== null"> · 步行约 {{ Math.round(route.walking_distance_meters) }} 米</text></text>
@@ -34,6 +35,7 @@ function copy() { uni.setClipboardData({ data: routeUrl(props.route) }); }
 
 <style scoped>
 .route-card { margin-top: 14px; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+.route-leg { display:block; margin-bottom:6px; color:var(--primary); font-size:12px; }
 .route-title { display: block; font-size: 15px; line-height: 1.6; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .route-lines { display: block; color: var(--primary); font-size: 14px; line-height: 1.7; margin-top: 8px; }
 .route-summary, .route-note { display: block; color: var(--muted); font-size: 12px; line-height: 1.7; margin-top: 8px; }

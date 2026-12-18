@@ -25,8 +25,8 @@ class RouteInput(BaseModel):
     # 同城规划只接收名称和已确认的地址提示，真实坐标由交通服务解析并校验。
     model_config = ConfigDict(extra="forbid", strict=True)
     city: str = Field(min_length=1, max_length=40, pattern=r"\S", description="已确认的城市中文名；必须来自用户当前或历史消息的明确表述或 HITL 卡片输入，缺少时先通过 request_human_input 的 text 输入框让用户填写城市名，禁止假定或默认城市")
-    origin: str = Field(min_length=1, max_length=100, pattern=r"\S", description="已确认的起点名称或地址，不传坐标；缺少时先通过 request_human_input 追问，有候选时优先让用户选择")
-    destination: str = Field(min_length=1, max_length=100, pattern=r"\S", description="已确认的终点名称或地址，不传坐标；缺少时先通过 request_human_input 追问，有候选时优先让用户选择")
+    origin: str = Field(min_length=1, max_length=100, pattern=r"\S", description="用户已给的起点名称或地址，不传坐标；已有名称直接查询，不要求区或街道；确实缺名称才追问，有真实候选用选择")
+    destination: str = Field(min_length=1, max_length=100, pattern=r"\S", description="用户已给的终点名称或地址，不传坐标；已有名称直接查询，不要求区或街道；确实缺名称才追问，有真实候选用选择")
     preference: Literal["recommended", "fewer_transfers", "less_walking", "fastest"] = Field(
         default="recommended", description="推荐、少换乘、少步行，或按已返回候选的耗时排序")
     origin_address: str = Field(default="", max_length=160, description="用户确认的起点候选地址，用于同名地点消歧；未确认时留空")
@@ -70,7 +70,7 @@ def create_tools(provider: ChelaileProvider, map_provider=None, map_budget_secon
                                  origin_address: str = "", destination_address: str = "") -> dict:
         """规划当前出发、同城公交和地铁路线。自动核验城市、搜索起终点、取得 GCJ-02 坐标后查询真实路线。
 
-        城市必须由用户明确提供或通过 HITL 卡片的 text 输入框填写，起点和终点也必须明确且来自用户确认的信息。
+        城市必须由用户明确提供或通过 HITL 卡片的 text 输入框填写，起点和终点来自用户已给的名称即可先检索。不要把坐标或精确地址未核验当成名称缺失。
         缺少任何必要信息时不要调用本工具，必须先调用 request_human_input 用卡片追问，禁止假定城市、起终点或默认城市。
         同名地点返回真实候选后，必须用卡片让用户选择，禁止擅自选择。不需要先调用城市/搜索工具。
         返回最多三条方案，含耗时秒数、步行米数、换乘次数、线路和上下车站。不支持未来时刻或实时到站保证。

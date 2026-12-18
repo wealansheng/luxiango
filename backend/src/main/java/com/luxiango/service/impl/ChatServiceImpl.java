@@ -486,7 +486,8 @@ public class ChatServiceImpl implements ChatService {
                     current.firstToken = (System.nanoTime() - current.started) / 1_000_000;
                 }
             }
-            case "route", "status" -> current.artifacts.put(event, data);
+            case "route" -> RouteEventContracts.remember(current.artifacts, data);
+            case "status" -> current.artifacts.put(event, data);
             case "input_required" -> {
                 var publicInput = new LinkedHashMap<>(data);
                 publicInput.remove("resume_token");

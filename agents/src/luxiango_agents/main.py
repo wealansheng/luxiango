@@ -27,6 +27,7 @@ from .tool_log import current_tool_log_sink
 from .usage import UsageMiddleware
 from .usage_reporter import RedisUsageReporter
 from .logging_setup import configure_logging
+from .streaming import text_deltas
 
 logger = logging.getLogger("luxiango.agents")
 
@@ -206,7 +207,8 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
                                 elif isinstance(delta, InputRequired):
                                     # 暂停后结束本次 HTTP 流并释放并发槽位，恢复状态留在内存检查点。
                                     emitted = True
-                                    yield event("answer_delta", {"content": delta.question})
+                                    async for text in text_deltas(delta.question):
+                                        yield event("answer_delta", {"content": text})
                                     yield event("input_required", {"question": delta.question, "fields": delta.fields,
                                                                    "resume_token": delta.resume_token, "card": delta.card})
                                 else:

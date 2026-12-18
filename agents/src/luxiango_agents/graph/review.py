@@ -91,7 +91,7 @@ class GeneralReplyDecision(BaseModel):
 
 
 REVIEW_PROMPT = """你是独立的路线回复检查子 Agent，只检查，不调用交通、搜索或人机交互工具。
-只有提供的 verified_route 中的实际查询方案能支持确定的乘车路线。核对草稿的起终点、站点、线路、分段顺序、换乘、耗时与步行距离，以及用户已明确的城市、偏好、出发时刻和其他限制。
+只有提供的 verified_route 或 verified_routes 中的实际查询方案能支持确定的乘车路线。核对草稿的起终点、站点、线路、分段顺序、换乘、耗时与步行距离，以及用户已明确的城市、偏好、出发时刻和其他限制。
 用户必须在当前或历史消息中明确提供城市，或通过人机确认卡片选择城市；如果用户从未提供城市，或 verified_route.city 与用户已确认城市不一致，说明城市被擅自假定，必须拒绝批准。
 当前路线是查询时刻的估算，不能证明未来时刻可行、跨城通达、车辆正在运营、准确到站时间或票价。不能将历史回答或模型记忆当成真实规划结果。不得把查询耗时冒充乘车耗时。
 存在未满足的明确条件、虚构线路站点、矛盾数字、确定的实时可乘承诺，或提供资料不足时，拒绝批准。草稿可以如实说明估算和未知项；必须明确不是实时到站保证。
@@ -151,4 +151,15 @@ class RouteReplyReviewer:
         verified = {key: route[key] for key in ("city", "origin", "destination", "preference", "departure", "plans") if key in route}
         payload = {**_review_context(draft, request_messages, evidence), "verified_route": verified}
         decision = await self._decision(RouteReplyDecision, REVIEW_PROMPT, payload)
+        return decision is not None and all((decision.approved, decision.route_matches, decision.request_matches, decision.no_unsupported_claims))
+
+    async def review_routes(self, draft: str, routes: list[dict], request_messages: list, evidence: list) -> bool:
+        verified = [feasible_route(route) for route in routes]
+        if not isinstance(draft, str) or not draft.strip() or not verified or any(route is None for route in verified):
+            return False
+        fields = ("city", "origin", "destination", "preference", "departure", "plans")
+        payload = {**_review_context(draft, request_messages, evidence),
+                   "verified_routes": [{key: route[key] for key in fields if key in route} for route in verified]}
+        prompt = REVIEW_PROMPT + "\n本次 verified_routes 包含按查询顺序保存的多段路线。逐段核对正文的起终点、线路和耗时；不能只审核最后一段，也不能把不同路段混接为一条路线。没有查到的路段应如实说明，旧的或不符合用户当前要求的路段不能作为推荐。"
+        decision = await self._decision(RouteReplyDecision, prompt, payload)
         return decision is not None and all((decision.approved, decision.route_matches, decision.request_matches, decision.no_unsupported_claims))
