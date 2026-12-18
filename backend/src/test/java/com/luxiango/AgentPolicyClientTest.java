@@ -35,7 +35,7 @@ class AgentPolicyClientTest {
             var client = new AgentClient(properties,policies,json);
             try (var response = client.open(json.writeValueAsBytes(Map.of("message","hello","tool_policy",Map.of("injected",true)))).body()) { response.readAllBytes(); }
             var sent = json.readTree(body.get()).get("tool_policy");
-            assertFalse(sent.has("injected")); assertEquals(5,sent.get("tools").size());
+            assertFalse(sent.has("injected")); assertEquals(8,sent.get("tools").size());
             var catalog = client.toolCatalog(); assertEquals("Bearer internal",auth.get()); assertFalse(catalog.containsKey("key"));
             when(policies.snapshot()).thenReturn(Map.of());
             try (var response = client.open(json.writeValueAsBytes(Map.of("message","hello","tool_policy",Map.of("injected",true)))).body()) { response.readAllBytes(); }

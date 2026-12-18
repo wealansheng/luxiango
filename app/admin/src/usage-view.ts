@@ -1,5 +1,6 @@
 export const toolNames: Record<string, string> = {
   list_cities: '城市查询', search_transit: '线路与站点查询', plan_transit_route: '交通路线规划',
+  nearby_stops: '附近站点', line_detail: '线路详情', nearest_bus: '最近来车',
   plan_map_route: '地图路线规划', request_human_input: '用户信息确认',
 };
 export const tencentEndpoints: Record<string, string> = { place_search: '地点解析', transit: '公交路线规划' };

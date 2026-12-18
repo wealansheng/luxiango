@@ -12,6 +12,7 @@ dependencies = [
   "pydantic-settings>=2.12,<3",
   "uvicorn>=0.38,<1",
   "redis>=6,<8",
+  "cryptography>=46,<52",
 ]
 
 [build-system]

@@ -17,6 +17,24 @@ class ToolPolicyTest {
     }
     @AfterEach void clearIdentity() { SecurityContextHolder.clearContext(); }
 
+    @Test void oldFiveToolConfigurationIsUpgradedWithoutLosingAdminSettings() {
+        var old = ToolPolicy.defaults();
+        @SuppressWarnings("unchecked") var all = (List<Map<String,Object>>) old.get("tools");
+        old.put("tools",new ArrayList<>(all.subList(0,5)));
+        tool(old,"plan_transit_route").put("enabled",false);
+        tool(old,"plan_transit_route").put("prompt","管理员自定义");
+        tool(old,"plan_transit_route").put("priority",999);
+        old.put("planning_prompt","规划规则");
+        var upgraded = ToolPolicy.upgrade(old);
+        assertEquals(false,tool(upgraded,"plan_transit_route").get("enabled"));
+        assertEquals("管理员自定义",tool(upgraded,"plan_transit_route").get("prompt"));
+        assertEquals(999,tool(upgraded,"plan_transit_route").get("priority"));
+        assertEquals("规划规则",upgraded.get("planning_prompt"));
+        assertEquals(8,((List<?>)upgraded.get("tools")).size());
+        assertDoesNotThrow(() -> ToolPolicy.validate(upgraded));
+        assertEquals(5,((List<?>)old.get("tools")).size());
+    }
+
     @Test void allToolsAreRequiredAndInteractionAndSearchDependenciesAreProtected() {
         assertDoesNotThrow(() -> ToolPolicy.validate(ToolPolicy.defaults()));
         var config = ToolPolicy.defaults(); tool(config,"request_human_input").put("enabled",false);

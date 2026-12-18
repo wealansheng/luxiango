@@ -17,6 +17,7 @@ from .graph import ChatGraph
 from .graph.human import InputRequired
 from .models import create_model
 from .providers.chelaile import ChelaileProvider
+from .providers.upstream import ChelaileUpstream
 from .providers.tencent import TencentMapProvider
 from .graph.review import RouteReplyReviewer
 from .schemas import ChatRequest
@@ -74,24 +75,22 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # 客户端随应用生命周期复用连接池，退出时统一关闭；交通与地图使用独立鉴权。
-        headers = {}
-        if settings.chelaile_api_key.get_secret_value():
-            headers["X-API-Key"] = settings.chelaile_api_key.get_secret_value()
+        # 内置交通与地图各自复用连接池，退出时统一关闭。
         async with AsyncExitStack() as stack:
-            client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.chelaile_base_url, headers=headers,
-                                     timeout=settings.provider_timeout_seconds))
+            client = await stack.enter_async_context(httpx.AsyncClient(timeout=settings.provider_timeout_seconds))
+            traffic = ChelaileUpstream(client)
+            app.state.chelaile = traffic
             map_provider = None
             if settings.tencent_map_enabled and settings.tencent_map_key.get_secret_value():
                 map_client = await stack.enter_async_context(httpx.AsyncClient(base_url="https://apis.map.qq.com",
                     timeout=settings.tencent_map_timeout_seconds))
                 map_provider = TencentMapProvider(map_client, settings.tencent_map_key.get_secret_value())
             app.state.tencent_map = map_provider
-            app.state.tool_catalog = create_tools(ChelaileProvider(client), map_provider or object(), settings.tencent_map_budget_seconds)
+            app.state.tool_catalog = create_tools(ChelaileProvider(traffic), map_provider or object(), settings.tencent_map_budget_seconds)
             app.state.graph = graph
             if graph is None and settings.ready:
                 model = create_model(settings)
-                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(client), map_provider,
+                app.state.graph = ChatGraph(model, create_tools(ChelaileProvider(traffic), map_provider,
                     settings.tencent_map_budget_seconds), settings,
                     reply_reviewer=RouteReplyReviewer(create_model(settings)))
             yield
@@ -123,16 +122,17 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
         provider = getattr(app.state, "tencent_map", None)
         maps.update(provider.health() if provider is not None else {
             "status": "disabled" if not maps["enabled"] else "not_configured" if not maps["configured"] else "not_checked"})
+        transit = app.state.chelaile.health()
         if maps["enabled"] and not maps["configured"]:
-            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps,
+            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps, "chelaile": transit,
                 "code": "NOT_READY", "message": "地图查询尚未配置，请完善服务端配置。"})
         if not settings.agent_api_token.get_secret_value() or not getattr(app.state, "graph", None):
             # 服务未完全就绪时仍需回传腾讯地图状态，后端服务状态页才能显示真实配置与最近调用结果。
-            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps,
+            return JSONResponse(status_code=503, content={"status": "not_ready", "tencent_map": maps, "chelaile": transit,
                 "model_configured": bool(settings.model_api_key.get_secret_value()),
                 "code": "NOT_READY", "message": "请配置内部凭据及模型服务。"})
         return {"status": "ok", "model_configured": bool(settings.model_api_key.get_secret_value()),
-                "tencent_map": maps, "usage_reporting": await reporter.health()}
+                "tencent_map": maps, "chelaile": transit, "usage_reporting": await reporter.health()}
 
     @app.post("/internal/v1/chat/stream")
     async def chat(request: Request):

@@ -199,7 +199,7 @@ class TencentTests(unittest.IsolatedAsyncioTestCase):
 class MapReadinessTests(unittest.TestCase):
     def test_transit_tools_have_no_online_search_capability(self):
         tools = create_tools(AsyncMock(), AsyncMock())
-        self.assertEqual({tool.name for tool in tools}, {"list_cities", "search_transit", "plan_transit_route", "plan_map_route", "request_human_input"})
+        self.assertEqual({tool.name for tool in tools}, {"list_cities", "search_transit", "plan_transit_route", "plan_map_route", "request_human_input", "nearby_stops", "line_detail", "nearest_bus"})
 
     def test_readiness_no_longer_requires_a_search_provider(self):
         settings = Settings(_env_file=None, agent_api_token="fixture", model_api_key="fixture")

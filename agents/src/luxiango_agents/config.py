@@ -15,8 +15,6 @@ class Settings(BaseSettings):
     model_base_url: str = "https://api.openai.com/v1"
     model_name: str = "gpt-4.1-mini"
     model_api_key: SecretStr = SecretStr("")
-    chelaile_base_url: str = "http://127.0.0.1:8787"
-    chelaile_api_key: SecretStr = SecretStr("")
     # 腾讯地图仅供服务端兜底；未启用时不要求配置，也不发起地图请求。
     tencent_map_enabled: bool = False
     tencent_map_key: SecretStr = SecretStr("")

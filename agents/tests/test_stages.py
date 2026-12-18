@@ -191,7 +191,7 @@ class FourAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(verified["plans"][0]["duration_seconds"], 1800)
         self.assertEqual(next(item.data for item in output if isinstance(item, BusinessEvent))["lines"], ["地铁2号线"])
         self.assertNotIn("web_search", graph.graph.get_graph().nodes)
-        self.assertEqual(model.logs[1][2], {"list_cities", "search_transit", "plan_transit_route", "plan_map_route", "request_human_input"})
+        self.assertEqual(model.logs[1][2], {"list_cities", "search_transit", "plan_transit_route", "plan_map_route", "request_human_input", "nearby_stops", "line_detail", "nearest_bus"})
 
     async def test_rejected_reply_retries_only_the_answer_role_and_preserves_verified_facts(self):
         traffic = RoutingFixture()

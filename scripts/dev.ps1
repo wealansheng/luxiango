@@ -1,11 +1,11 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('miniapp', 'admin', 'backend', 'agents', 'chelaile')]
+    [ValidateSet('miniapp', 'admin', 'backend', 'agents')]
     [string]$Service
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$folders = @{ miniapp='app\miniapp'; admin='app\admin'; backend='backend'; agents='agents'; chelaile='chelaile-api-server' }
+$folders = @{ miniapp='app\miniapp'; admin='app\admin'; backend='backend'; agents='agents' }
 $serviceRoot = Join-Path $repoRoot $folders[$Service]
 $envPath = Join-Path $serviceRoot '.env'
 
@@ -63,7 +63,6 @@ try {
             if (!(Test-Path -LiteralPath $pythonPath)) { throw 'Run uv sync --locked in agents first.' }
             & $pythonPath -m uvicorn luxiango_agents.main:app --host 127.0.0.1 --port 8000
         }
-        chelaile { & node dist\api\server.js }
     }
     if ($LASTEXITCODE -ne 0) { throw "$Service exited with code $LASTEXITCODE" }
 } finally { Pop-Location }
@@ -71,33 +70,33 @@ try {
 # SIG # Begin signature block
 # MIIFtgYJKoZIhvcNAQcCoIIFpzCCBaMCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCATH/Q5ZLq2Jj4A
-# wclAwQlKphUzWG/Ubvo9tmCpNai40aCCAyAwggMcMIICBKADAgECAhBGc0xlBY8x
-# hEfRimbaHfKgMA0GCSqGSIb3DQEBCwUAMCYxJDAiBgNVBAMMG0x1eGlhbmdvIExv
-# Y2FsIENvZGUgU2lnbmluZzAeFw0yNjEyMTcwMjA0MTBaFw0yODEyMTcwMjE0MTBa
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDcq+7369RjrChR
+# pqV7I2JjOKqVxafzj8iYGF8K7Cx9rqCCAyAwggMcMIICBKADAgECAhBd29kVWuk7
+# kUSO9kMLgdkOMA0GCSqGSIb3DQEBCwUAMCYxJDAiBgNVBAMMG0x1eGlhbmdvIExv
+# Y2FsIENvZGUgU2lnbmluZzAeFw0yNjEyMTgwODU3MTlaFw0yODEyMTgwOTA3MTla
 # MCYxJDAiBgNVBAMMG0x1eGlhbmdvIExvY2FsIENvZGUgU2lnbmluZzCCASIwDQYJ
-# KoZIhvcNAQEBBQADggEPADCCAQoCggEBALC38LG7anAaYpruS1QcNeX228Eq9oNn
-# QHQTHIwrHtE0b8gSZ9NRRNMxw3j/eaaklCrLl1/MSuCXjiP9Wwtsy4KKc9qH753s
-# 3RLOP/rHK/B8iHUvogugv1k1CuPgZH0sw2pgFzKtA7QU0qtOu1QiN5tzwbT0C9wg
-# sP0HZMNzijbbmqK8W/GyLUi8+DT4cN+NOmB+5EGjQSm6F6vTJ4/xZYFr6Wi2FTGw
-# 0hPedOIMdtFO3lTDcbF93rwMY70425Vozr9821qhtYMFt4uPWdRVB5YOPOLc7MtM
-# 7hSkyQKBGIcSzCsaGuYPwLjPCxOyF7kMX35ks0K9D7tog1b8JMiHt10CAwEAAaNG
+# KoZIhvcNAQEBBQADggEPADCCAQoCggEBALOuSXhjYXjMClpTMETEIzeHrikh8T0b
+# 8DMcvONKX0LUcd/ek37//d1OgU5/NULbjiX/25pCSr6NTkpLi7lZqkcILeECKbOp
+# KF9WBicg5lmNk3UUSASgjvBS4EPtFKYZ+667AutV0qGHXfL+c7v1zQ3joN9oJUZ2
+# SxnpMRuDmUOWGEPluJ5W2uYiJcxL+61759RBKhf1Vt0Lqk77fT4ABbFKRBIgM1gF
+# WJb4rKsjiFjadeqkmZRRSosUP4pB1/5/ifihH9/KKlLUNgd3Z6A8HBBVHau69+F/
+# /xzF3XLc4iZgKZ2gL9mEMhNDASxoa3RIuN6VlbN2sFZIKcAWjGFvIS0CAwEAAaNG
 # MEQwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMB0GA1UdDgQW
-# BBTyJsObRQJStfM/K0Uk2KuZdnq3dTANBgkqhkiG9w0BAQsFAAOCAQEAYaaKnnou
-# R+K1zdhbf9RdIzSBz6mMlhxoSISZZLSEnT5uhT9UHoQf8xfphLFS63OZ/QeeI2ht
-# fwktBiPaxfxhf49fOUgnhyW4lsZ5C6Am87OhHkXzeb/2boj947na0XfpcTgiuqRW
-# ptAl0aSsBVf6+yICSsHmCRykHlCxKi5SdoKFEaxWysz/1yFe2c8cgSQ2r0+QxZwT
-# iiROsAecc+pRzWIehWNJ8fpL0NuyE3DYI6CdVGTZoOB5ckMuqflfMGdQDfmzyd60
-# pBGCejs9W9uKUK1JHRTd7vP+uS0yr6c3UInPYY2PIGMajaDv+WHCGHb8LqNajV1f
-# U8Dps2fL9oJwujGCAewwggHoAgEBMDowJjEkMCIGA1UEAwwbTHV4aWFuZ28gTG9j
-# YWwgQ29kZSBTaWduaW5nAhBGc0xlBY8xhEfRimbaHfKgMA0GCWCGSAFlAwQCAQUA
+# BBRwNNqm2PrE6fjGuFUcaAWvygp7LDANBgkqhkiG9w0BAQsFAAOCAQEAMsdF6Xuc
+# 2evXJls7FCSZ3iQ2Ks2cGWMmlZGhUNR8Qb38bvTYoKseGv+GUggLkGXl4L+wewdE
+# OA8LWlQqHNP8fA9p3Bb0NUAMwXafWiv5cBLnK9q5HqfWPP91JEz05AWInAfnph2w
+# RjvjBtcyli3d7qtaYZubnLs0RbP22iEpNNqG3uayWDQ1vGwMZztDcvADr0FMp9J+
+# wV2wsqhJFYMY44FBoNUrbgaCBpR166/DRa36ov1FLugyJFXP7POepOe/ibSvs9RA
+# 8RYTdsMNVgeJbdCGriONBOpQkiMVe1d1JFQZ1aarnhiz2xwvCQXPh/4qq2ElGJ5f
+# 8FtYi7FtRicXxzGCAewwggHoAgEBMDowJjEkMCIGA1UEAwwbTHV4aWFuZ28gTG9j
+# YWwgQ29kZSBTaWduaW5nAhBd29kVWuk7kUSO9kMLgdkOMA0GCWCGSAFlAwQCAQUA
 # oIGEMBgGCisGAQQBgjcCAQwxCjAIoAKAAKECgAAwGQYJKoZIhvcNAQkDMQwGCisG
 # AQQBgjcCAQQwHAYKKwYBBAGCNwIBCzEOMAwGCisGAQQBgjcCARUwLwYJKoZIhvcN
-# AQkEMSIEIPIu6Z3URCTOKPrjHa0R06aVWtJ+tQLBOFWtgg5VtMcDMA0GCSqGSIb3
-# DQEBAQUABIIBAHr2WBXo35bBHi7u7sFiO9WR87cpVfCyCpoUPVZDoaoPFCpmV/MK
-# C2hUVjyDrKin6XqbahsCI/k609mR90QcjNPrNl+dR1w6kP8t4AE28CgpXlxJ9M2K
-# w0eb0qn2nCtiW6a0m3WA8glaLbbd0taj1cpwzslmFkvZuvArQ+SamBekBVOgu34A
-# B1ML3yA5rnFCTDKyNtzHuz9FrJ7lnAS1luA++5CGr5RqZotgvxKY1oLYpMqQFCsO
-# fIIjapOOlQq/hQG5q+RoC53fX605vDzRzlLyPyYZg/xcYI6+oVbfSTInfPe0sCAA
-# xvuCGvn49feNUd4J19mgoHMRjTKDKk/Rs4s=
+# AQkEMSIEIOzf4Yll++ckH2YUtpkPqaDSOunW8+z7GzPWOxjlgcQuMA0GCSqGSIb3
+# DQEBAQUABIIBAGz9EbEZRvHOV0Vuu8OnDYuX9m8IGgwArrNUmiZUUn7uZd5l+YzQ
+# /F51IlvU5/5vT6zeqvlBCpvguD3CG1Dtwah2csYMR7S+r1+ev8oH5VQxqAXDNgI7
+# bvMuhNcgAueqjtUk9ZMo20Hii5kTY35VJWH1QDuA7fvzWIKww6mj/YQGXsdRrA14
+# JJtFANO1qz4OtFcezRNDCrTX3RYM3lGbtNT6wphv2z14XF1aqh9e1R66R678hiap
+# dM12YlGDcm2+mubm2wy/llq5736PiVt4K3+u3g9zAfVPqxuEVrmSblOwYYHedUOB
+# Z9WhBzotd5udUu+uSxj8zEGF2NXEmlFyUKs=
 # SIG # End signature block

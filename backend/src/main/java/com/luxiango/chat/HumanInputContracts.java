@@ -26,8 +26,14 @@ public final class HumanInputContracts {
 
     public static boolean validSubmission(JsonNode input) {
         // 网关只校验动作、类型和体积；必填项、条件项及候选值由 Agent 按保存的卡片校验。
-        if (!input.isObject() || input.size() > 2 || !string(input.get("action"), 10)
+        if (!input.isObject() || input.size() > 3 || !string(input.get("action"), 10)
                 || !Set.of("submit", "cancel").contains(input.get("action").asString())) return false;
+        for (String property : input.propertyNames()) if (!Set.of("action","values","custom_values").contains(property)) return false;
+        var custom = input.get("custom_values");
+        if (custom != null) {
+            if (!custom.isObject() || custom.size() > 8) return false;
+            for (String key : custom.propertyNames()) if (!fieldKey(key) || !string(custom.get(key),160)) return false;
+        }
         var values = input.get("values");
         if (values == null) return input.size() == 1;
         if (!values.isObject() || values.size() > 8) return false;

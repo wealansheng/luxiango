@@ -21,15 +21,17 @@ from ..tool_log import ToolLog, publish
 from ..usage import record_tool, token_usage_callback
 from ..tool_policy import ToolPolicy, ROUTE_TOOLS, executing_policy
 from ..human_schema import HumanInputRequest
+from ..location import executing_location
 from .routing import route_intent, route_key
 from .review import RouteReplyReviewer, feasible_route, safe_route_reply
-from .human import InputRequired, PendingInputs, submission_summary, validate_submission
+from .human import InputRequired, PendingInputs, submission_summary, validate_submission, validate_custom_values
 
 logger = logging.getLogger("luxiango.routing")
 
 
 # 每个线程只保存通用交互与执行状态，不保存固定的城市、起终点或偏好表单。
 class State(TypedDict):
+    location: dict | None
     tool_policy: dict | None
     messages: Annotated[list[BaseMessage], add_messages]
     tool_calls: int
@@ -69,6 +71,7 @@ class ChatGraph:
             messages = state["messages"]
             latest = next((message.content for message in reversed(messages) if isinstance(message, HumanMessage)), "")
             handoff = {"analysis": state["analysis"], "integration": state["integration"],
+                       "location_available": bool(state.get("location")),
                        "verified_route": state["route_result"], "route_notice": state["route_notice"],
                        "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"]}
             policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
@@ -144,7 +147,8 @@ class ChatGraph:
             reply = interrupt(pending)
             structured = isinstance(reply, dict)
             values = reply["values"] if structured else None
-            summary = submission_summary(pending, values) if structured else reply
+            custom_values = reply.get("custom_values", {}) if structured else {}
+            summary = submission_summary(pending, values, custom_values) if structured else reply
             public = [message for message in state["messages"] if isinstance(message, HumanMessage)
                       or isinstance(message, AIMessage) and not message.tool_calls]
             if (len(public) + 2 > settings.max_history_messages + 1
@@ -155,6 +159,8 @@ class ChatGraph:
                       "fields": pending["card"]["fields"]}
             if structured:
                 result["values"] = values  # 保留数组等类型，不能只把人类可读摘要交还模型。
+                if custom_values:
+                    result["custom_values"] = custom_values
             messages = [ToolMessage(tool_call_id=call["id"], content=json.dumps(result if call["id"] == pending["tool_call_id"] else {
                 "status": "skipped", "message": "等待用户确认期间未执行，请根据确认结果重新决定。"}, ensure_ascii=False))
                 for call in state["unanswered_calls"]]
@@ -220,9 +226,11 @@ class ChatGraph:
                         raise ChatError("TOOL_LIMIT", message)
                     count += 1
                     policy_token = executing_policy.set(policy.for_execution(state["messages"]) if policy else None)
+                    location_token = executing_location.set(state.get("location"))
                     try:
                         value = await selected.ainvoke(args)
                     finally:
+                        executing_location.reset(location_token)
                         executing_policy.reset(policy_token)
                 except ValidationError as exc:
                     # 这里只返回工具参数问题；是否转成人机交互及追问内容仍由 Agent 决定。
@@ -354,13 +362,15 @@ class ChatGraph:
     async def stream(self, request: ChatRequest):
         self.pending.prune()
         values = None
+        custom_values = {}
         if request.resume_token and request.human_input is not None:
             # 先查看并校验，再消费一次性凭据；表单错误可修正后用同一凭据重交。
             thread_id = self.pending.peek(request.resume_token)
             snapshot = await self.graph.aget_state({"configurable": {"thread_id": thread_id}})
             if request.human_input.action == "submit":
-                values = validate_submission(snapshot.values["pending_input"], request.human_input.values)
-            elif request.human_input.values:
+                custom_values = validate_custom_values(snapshot.values["pending_input"], request.human_input.values, request.human_input.custom_values)
+                values = validate_submission(snapshot.values["pending_input"], request.human_input.values, custom_values)
+            elif request.human_input.values or request.human_input.custom_values:
                 raise ChatError("HITL_VALIDATION", "取消操作不需要填写内容。")
         # 新请求创建独立线程，恢复请求只使用服务端保存的内部线程，不信任客户端线程 ID。
         thread_id = self.pending.claim(request.resume_token) if request.resume_token else uuid4().hex
@@ -377,7 +387,9 @@ class ChatGraph:
                 return
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
             policy = request.tool_policy.model_dump() if request.tool_policy else None
-            input_value = Command(update={"tool_policy": policy}, resume={"values": values} if values is not None else request.message) if request.resume_token else {
+            location_update = {"location": request.location.model_dump()} if request.location else {}
+            input_value = Command(update={"tool_policy": policy, **location_update}, resume={"values": values, "custom_values": custom_values} if values is not None else request.message) if request.resume_token else {
+                "location": request.location.model_dump() if request.location else None,
                 "tool_policy": policy,
                 "messages": messages, "tool_calls": 0, "next_step": "analyze",
                 "pending_input": None, "unanswered_calls": [],

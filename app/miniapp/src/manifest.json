@@ -10,6 +10,8 @@
   "mp-weixin": {
     "appid": "wxd792f0c989f1071f",
     "setting": { "urlCheck": true, "es6": true, "minified": true },
-    "usingComponents": true
+    "usingComponents": true,
+    "permission": { "scope.userLocation": { "desc": "用于查询您身边的公交站点" } },
+    "requiredPrivateInfos": ["getLocation"]
   }
 }

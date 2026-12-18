@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Validated internal configuration. Tool IDs and required interaction support are server controlled. */
 public final class ToolPolicy {
-    public static final List<String> NAMES = List.of("plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input");
-    public static final List<String> LABELS = List.of("交通路线规划", "腾讯地图路线规划", "城市查询", "线路与站点查询", "用户信息确认");
+    public static final List<String> NAMES = List.of("plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input", "nearby_stops", "line_detail", "nearest_bus");
+    public static final List<String> LABELS = List.of("交通路线规划", "腾讯地图路线规划", "城市查询", "线路与站点查询", "用户信息确认", "附近站点", "线路详情", "最近来车");
     private ToolPolicy() {}
     public static boolean integer(Object value) { return value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte; }
 
@@ -40,6 +40,29 @@ public final class ToolPolicy {
         if (byName.get("search_transit") && !byName.get("list_cities"))
             throw ApiException.bad("线路与站点查询依赖城市查询，请同时启用或先禁用线路查询。");
         return config;
+    }
+
+    /** Upgrade only the known five-tool schema; preserve every existing admin setting. */
+    public static Map<String,Object> upgrade(Map<String,Object> stored) {
+        if (!(stored.get("tools") instanceof List<?> old) || old.size() != 5) return validate(stored);
+        var names = new HashSet<Object>();
+        var priorities = new HashSet<Integer>();
+        for (Object item : old) {
+            if (!(item instanceof Map<?,?> tool)) return validate(stored);
+            names.add(tool.get("name"));
+            if (tool.get("priority") instanceof Number n) priorities.add(n.intValue());
+        }
+        if (!names.equals(new HashSet<>(NAMES.subList(0,5)))) return validate(stored);
+        var updated = new LinkedHashMap<>(stored);
+        var tools = new ArrayList<Object>(old);
+        int priority = 1;
+        for (String name : NAMES.subList(5,NAMES.size())) {
+            while (priorities.contains(priority)) priority++;
+            tools.add(new LinkedHashMap<>(Map.of("name",name,"enabled",true,"priority",priority,"prompt","")));
+            priorities.add(priority++);
+        }
+        updated.put("tools",tools);
+        return validate(updated);
     }
 
     public static List<Map<String,Object>> catalog() {

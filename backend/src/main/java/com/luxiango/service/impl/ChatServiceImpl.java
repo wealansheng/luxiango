@@ -205,6 +205,7 @@ public class ChatServiceImpl implements ChatService {
 
     /** 校验公开聊天请求的字段格式和长度，非法时抛出异常由上层转换为 400。 */
     private void validatePayload(ChatStreamDTO payload) {
+        if (payload != null && payload.location() != null && !payload.location().valid()) throw new IllegalArgumentException();
         if (payload == null || payload.message() == null || payload.message().isBlank()
                 || payload.message().codePointCount(0, payload.message().length()) > properties.maxMessageChars()) {
             throw new IllegalArgumentException();

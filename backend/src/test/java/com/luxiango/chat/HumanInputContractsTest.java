@@ -8,6 +8,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class HumanInputContractsTest {
     final ObjectMapper json = new ObjectMapper();
 
+    @Test void supportsSeparateBoundedOtherInputs() throws Exception {
+        assertTrue(HumanInputContracts.validSubmission(json.readTree("""
+                {"action":"submit","values":{"place":""},"custom_values":{"place":"其他地址"}}
+                """)));
+        for (String custom : new String[]{"[]","{\"place\":12}","{\"constructor\":\"x\"}","{\"place\":\""+"x".repeat(161)+"\"}"}) {
+            assertFalse(HumanInputContracts.validSubmission(json.readTree("{\"action\":\"submit\",\"values\":{},\"custom_values\":"+custom+"}")));
+        }
+    }
+
     @Test void acceptsAgentDefinedFieldsWithoutBusinessWhitelist() throws Exception {
         var data = json.readTree("""
                 {"question":"确认预算和兴趣","resume_token":"%s","fields":["budget_1","pace","interests","trip_days","meeting_place"]}

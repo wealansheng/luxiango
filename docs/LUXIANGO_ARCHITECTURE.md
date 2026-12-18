@@ -13,7 +13,6 @@
 | `app/miniapp/` | uni-app 聊天页面，展示、发送和接收消息 | 展示用户及助手消息，逐步追加回复，显示发送中及失败状态 |
 | `backend/` | Spring Boot 对外接口 | 接收聊天上下文，调用 Agent，输出统一 SSE 事件 |
 | `agents/` | Python、LangChain / LangGraph 编排 | 理解消息、按需调用交通工具、生成回复并输出业务事件 |
-| `chelaile-api-server/` | 独立交通 HTTP 服务 | 能单独启动，提供实际版本支持的接口，并被 Agent 成功调用 |
 
 当前账号、会话历史与请求明细已由后端持久化到 MySQL，页面仍以本轮请求和历史上下文参与对话。路线规划的人机确认使用 Agent 内存检查点，刷新、关闭页面或服务重启后允许丢失。
 
@@ -26,7 +25,7 @@ flowchart LR
     BACKEND -->|内部 HTTP POST| AGENT[agents /internal/v1/chat/stream]
     AGENT --> GRAPH[LangGraph 编排]
     GRAPH --> LLM[LangChain 与聊天模型]
-    GRAPH -->|按需调用工具| TRANSIT[chelaile-api-server]
+    GRAPH -->|按需调用工具| TRANSIT[Agent 内置车来了 Provider]
     TRANSIT --> UPSTREAM[车来了上游]
     GRAPH -->|规划无地点/覆盖/路线或故障| MAP[可选腾讯地图 WebService]
     MAP --> GRAPH
@@ -97,7 +96,6 @@ luxiango/
 │       ├── tools/                    # 交通查询工具
 │       ├── providers/                # 车来了与腾讯地图 HTTP 适配
 │       └── prompts/                  # 公共规则与四个角色独立提示词
-├── chelaile-api-server/               # 按实际来源引入的服务或运行包
 ├── deploy/                           # 配置模板、Nginx 和 PM2 启动说明
 ├── scripts/                          # 本地启动、检查和跨服务联调
 └── docs/
@@ -295,21 +293,11 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 
 ## 7. 车来了服务接入要求
 
-`chelaile-api-server` 需要作为独立服务实际交付，不能仅有目录或说明。接入时记录服务来源、版本或提交标识、启动入口、依赖安装方式、监听地址，以及被 Agent 使用的真实接口、参数、响应样例和鉴权方式。
+车来了能力内置到 Python Agent，直接访问上游，无独立 HTTP/MCP 进程。开放城市列表、综合搜索、同城路线规划、附近站点、线路详情和最近来车六项能力。原运行包的签名、解密与字段转换已迁移，来源和许可见 [接入记录](CHELAILE_INTEGRATION.md)。
 
-当前仓库已导入 v2.0.0 编译运行包和城市数据，来源及校验值见 [接入记录](CHELAILE_INTEGRATION.md)。Agent 已接入 `/v1/cities`、`/v1/search` 和 `/v1/transit/plan`；交通服务自身提供的其他接口不等于聊天流程已开放相应能力。
+附近查询优先提供授权定位，也支持输入城市与地点。结构化位置只随本次请求传递，经后端校验后进入 Agent 执行上下文；不作为模型可填写的经纬度参数，不保存到消息历史。同一确认检查点可短期保留位置，完成后清理。真实城市、地点、方向和候车站由内部查询核验，多候选用现有卡片确认。
 
-首版交付必须满足：
-
-1. 按实际版本说明安装并独立启动服务，能检查进程与 HTTP 可访问性。
-2. 至少选定并验证一个该版本支持的交通查询能力，记录真实请求和响应。
-3. Agent 的 ChelaileProvider 通过配置地址完成该查询，处理超时、非成功状态和缺失字段。
-4. 对需要的城市、线路或站点 ID，以及坐标系和单位，按实际接口契约校验，不让模型自行生成标识或猜测语义。
-5. 在小程序发起对应问题时，能看到基于真实工具结果生成的文本回复；服务不可用时能收到明确错误。
-
-聊天当前支持城市查询、线路/站点/地点搜索，以及当前出发的同城公交和地铁规划。规划工具自动解析城市与起终点，核验搜索结果的 GCJ-02 坐标；同名地点通过聊天让用户确认。支持推荐、少换乘、少步行，以及在已返回候选中按耗时排序，回复给出线路、上下车站、换乘、预计耗时和步行距离。未来指定时刻及实时到站仍未接入。
-
-跨城、未来时刻、时刻表、票价、攻略等未接入能力明确告知无法核实，不提供网页检索或实时保证。
+原有路线规划、回复审查和腾讯地图兜底继续保留；信息查询依据对应工具结果审查。无车辆、无 ETA 和上游失败分别表达。交通健康状态由 Agent 返回，后端不再探测独立交通端口。
 
 ## 8. 配置、健康检查与最小启动
 
@@ -322,7 +310,6 @@ data: {"code":"TRANSIT_UNAVAILABLE","message":"交通服务暂时不可用，请
 | 后端 | `AGENT_BASE_URL`、`AGENT_API_TOKEN` | Agent 内部地址与凭据 |
 | Agent | `AGENT_API_TOKEN` | 校验内部调用 |
 | Agent | `MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY` | 模型服务配置 |
-| Agent | `CHELAILE_BASE_URL`、`CHELAILE_API_KEY` | 交通服务地址与实际版本要求的凭据 |
 | Agent | `TENCENT_MAP_ENABLED`、`TENCENT_MAP_KEY`、`TENCENT_MAP_TIMEOUT_SECONDS`、`TENCENT_MAP_BUDGET_SECONDS` | 可选腾讯地图规划兜底 |
 | 后端、Agent | `REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DATABASE`、`REDIS_NAMESPACE` | 登录态、会话锁、确认数据索引和用量快照 |
 | 后端 | `MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD` | 账号、会话、轮次、请求和用量持久化 |

@@ -51,5 +51,3 @@ luxiango:
     wechat-base-url: ${WECHAT_BASE_URL:https://api.weixin.qq.com}
     wechat-code-env: ${WECHAT_CODE_ENV:release}
     wechat-code-check-path: ${WECHAT_CODE_CHECK_PATH:true}
-    chelaile-base-url: ${CHELAILE_BASE_URL:http://127.0.0.1:8787}
-    chelaile-api-key: ${CHELAILE_API_KEY:}

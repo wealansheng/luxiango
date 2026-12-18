@@ -11,7 +11,8 @@
 - 腾讯地图为可选规划兜底：主交通无覆盖、缺少地点、无路线或异常时自动尝试；返回路线卡片，H5 可打开地图路线，微信小程序可查看目的地和复制链接。
 - 支持路线回复的独立检查子 Agent，未通过检查的路线不会作为可行方案发布。
 - 助手回复按 Markdown 渲染，流式输出，支持代码块复制、链接打开和失败重试。
-- 当前不支持实时到站、未来时刻班次、跨城规划、票价和时刻表。
+- 支持附近站点、线路详情与最近来车预测；首末班和票价仅展示本次线路详情返回的数据。
+- 附近查询支持授权定位和城市地点输入；定位失败可手填。未来班次、跨城规划和逐班时刻表暂不支持。
 
 ### 人机交互
 
@@ -45,7 +46,6 @@
 在仓库根目录执行：
 
 ```powershell
-npm --prefix chelaile-api-server ci --omit=dev --ignore-scripts
 uv sync --project agents --locked
 mvn -f backend/pom.xml package
 npm --prefix app/miniapp ci --ignore-scripts
@@ -59,7 +59,6 @@ npm --prefix app/admin ci --ignore-scripts
 ```powershell
 Copy-Item agents/.env.example agents/.env
 Copy-Item backend/.env.example backend/.env
-Copy-Item chelaile-api-server/.env.example chelaile-api-server/.env
 Copy-Item app/miniapp/.env.example app/miniapp/.env
 ```
 
@@ -72,8 +71,7 @@ CREATE DATABASE IF NOT EXISTS luxiango CHARACTER SET utf8mb4 COLLATE utf8mb4_uni
 按需填写以下配置：
 
 - `backend/.env`：`MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD`、`REDIS_*`、`AGENT_BASE_URL`、`AGENT_API_TOKEN`、首次管理员 `ADMIN_BOOTSTRAP_USERNAME` / `ADMIN_BOOTSTRAP_PASSWORD`；本地 HTTP 设置 `COOKIE_SECURE=false`。
-- `agents/.env`：`MODEL_API_KEY`、`MODEL_BASE_URL`、`MODEL_NAME`、`AGENT_API_TOKEN`、`CHELAILE_BASE_URL`、`REDIS_*`。
-- `chelaile-api-server/.env`：`PORT`、`DATA_DIR`、可选 `API_KEY`。
+- `agents/.env`：`MODEL_API_KEY`、`MODEL_BASE_URL`、`MODEL_NAME`、`AGENT_API_TOKEN`、`REDIS_*`。
 - `app/miniapp/.env`：H5 开发留空 `VITE_API_BASE_URL`；真机或生产填写可访问的 HTTPS 后端地址。
 - 微信扫码登录：配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`，并确保小程序包含确认页。
 
@@ -90,12 +88,13 @@ TENCENT_MAP_BUDGET_SECONDS=20
 
 地图 Key 只放在 Agent 服务端，不能写入 H5、小程序或管理端配置。
 
+车来了能力已内置到 Agent，无需安装、配置或启动独立交通服务。
+
 ### 3. 启动服务
 
 分别在独立终端执行：
 
 ```powershell
-.\scripts\dev.ps1 chelaile
 .\scripts\dev.ps1 agents
 .\scripts\dev.ps1 backend
 .\scripts\dev.ps1 miniapp
@@ -106,7 +105,6 @@ TENCENT_MAP_BUDGET_SECONDS=20
 | --- | --- | --- |
 | 后端 | `http://127.0.0.1:8080` | `/health/live`、`/health/ready` |
 | Agent | `http://127.0.0.1:8000` | `/health/live`、`/health/ready` |
-| 车来了 | `http://127.0.0.1:8787` | `/v1/health` |
 | H5 | `http://127.0.0.1:5173/` | - |
 | 管理后台 | `http://127.0.0.1:5174/admin/` | - |
 
@@ -118,7 +116,7 @@ TENCENT_MAP_BUDGET_SECONDS=20
 npm --prefix app/miniapp run build:mp-weixin
 ```
 
-导入 `app/miniapp/dist/build/mp-weixin` 到微信开发者工具，并在 `src/manifest.json` 配置真实 AppID。
+导入 `app/miniapp/dist/build/mp-weixin` 到微信开发者工具，并在 `src/manifest.json` 配置真实 AppID。定位入口按需请求授权；在微信平台完成定位相关声明与权限配置，并通过真机验证。H5 定位使用 HTTPS（localhost 可本地调试），拒绝授权或平台不可用时可输入城市与地点。
 
 ## 验证
 

@@ -1,5 +1,6 @@
-import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, StreamHandle } from '../types/chat';
-import { cardFor, humanSummary, submittedValues, validateValues } from './human';
+import type { ChatTransport, HumanRequest, HumanSubmission, HumanValues, Message, RouteData, StreamHandle, RequestLocation } from '../types/chat';
+import { freshLocation } from '../platform/location';
+import { cardFor, humanSummary, submittedValues, submittedCustomValues, validateValues } from './human';
 import { uuid } from './ids';
 import type { ConversationDetail } from './conversations';
 
@@ -15,6 +16,7 @@ export interface Turn {
   stage: string;
   clientMessageId?: string;
   route?: RouteData;
+  location?: RequestLocation;
 }
 
 /** Page-local history and opaque resume capabilities; failed turns stay out of prompts. */
@@ -36,17 +38,19 @@ export class ChatSession {
   // 发出回复后立即收起卡片；保留数据供校验失败时恢复，不占用聊天区域。
   get showHumanInput(): boolean { return this.humanInput !== null && !this.busy; }
 
-  send(text: string): boolean {
-    return this.sendTurn(text);
+  send(text: string, location?: RequestLocation): boolean {
+    return this.sendTurn(text, undefined, location);
   }
 
-  submitHuman(values: HumanValues): boolean {
+  submitHuman(values: HumanValues, custom: Record<string, string> = {}): boolean {
     if (this.busy || !this.humanInput || !this.pendingResumeToken) return false;
     const card = cardFor(this.humanInput);
-    const errors = validateValues(card, values);
+    const errors = validateValues(card, values, custom);
     if (Object.keys(errors).length) { this.humanError = Object.values(errors)[0]; return false; }
     const submitted = submittedValues(card, values);
-    return this.sendTurn(humanSummary(card, submitted), this.humanInput.card ? { action: 'submit', values: submitted } : undefined);
+    const customValues = submittedCustomValues(card, values, custom);
+    return this.sendTurn(humanSummary(card, submitted, customValues), this.humanInput.card ? { action: 'submit', values: submitted,
+      ...(Object.keys(customValues).length ? { custom_values: customValues } : {}) } : undefined);
   }
 
   cancelHuman(): boolean {
@@ -54,14 +58,14 @@ export class ChatSession {
     return this.sendTurn('取消', this.humanInput.card ? { action: 'cancel', values: {} } : undefined);
   }
 
-  private sendTurn(text: string, submission?: HumanSubmission): boolean {
+  private sendTurn(text: string, submission?: HumanSubmission, location?: RequestLocation): boolean {
     if (this.busy || !text.trim()) return false;
     const history: Message[] = this.turns.filter(turn => turn.status === 'complete').flatMap(turn => [
       { role: 'user' as const, content: turn.user },
       { role: 'assistant' as const, content: turn.assistant },
     ]);
     const turn: Turn = { id: ++this.sequence, user: text.trim(), assistant: '', status: 'streaming', error: '', history,
-      resumeToken: this.pendingResumeToken, humanSubmission: submission, stage: '' };
+      resumeToken: this.pendingResumeToken, humanSubmission: submission, stage: '', location: location ? { ...location } : undefined };
     this.turns.push(turn);
     this.run(turn.id);
     return true;
@@ -111,6 +115,11 @@ export class ChatSession {
   private run(id: number): void {
     const generation = ++this.generation;
     const turn = this.turns.find(item => item.id === id)!;
+    if (turn.location && !freshLocation(turn.location)) {
+      turn.error = '位置已过期，请重新点击定位查附近，或输入城市和地点。';
+      turn.status = 'failed';
+      return;
+    }
     turn.assistant = '';
     turn.error = '';
     turn.status = 'streaming';
@@ -138,6 +147,7 @@ export class ChatSession {
     try {
       if (this.conversationId && !turn.clientMessageId) turn.clientMessageId = uuid();
       this.handle = this.transport({ messages: this.conversationId ? [] : turn.history, message: turn.user,
+        ...(turn.location ? { location: turn.location } : {}),
         ...(this.conversationId ? { conversation_id: this.conversationId, client_message_id: turn.clientMessageId, client_request_id: uuid() } : {}),
         ...(turn.resumeToken ? { resume_token: turn.resumeToken } : {}),
         ...(turn.humanSubmission ? { human_input: turn.humanSubmission } : {}) }, {
@@ -169,6 +179,7 @@ export class ChatSession {
           else if (!turn.assistant) fail('没有收到有效回复，请重试。');
           else {
             turn.status = 'complete'; turn.stage = ''; this.busy = false; this.activeId = null;
+            turn.location = undefined;
             if (!nextInput) { this.humanInput = null; this.waitingFields = []; this.pendingResumeToken = undefined; }
           }
         },

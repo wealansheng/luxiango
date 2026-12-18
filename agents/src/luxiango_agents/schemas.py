@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .config import Settings
 from .tool_policy import ToolPolicy
+from .location import Location
 
 
 class HistoryMessage(BaseModel):
@@ -25,6 +26,14 @@ class HumanSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["submit", "cancel"]
     values: dict[str, str | list[str]] = Field(default_factory=dict)
+    custom_values: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("custom_values")
+    @classmethod
+    def bounded_custom(cls, values):
+        if len(values) > 8 or any(len(key) > 40 or len(value) > 160 for key, value in values.items()):
+            raise ValueError("custom values exceed budget")
+        return values
 
     @field_validator("values")
     @classmethod
@@ -47,6 +56,7 @@ class ChatRequest(BaseModel):
     resume_token: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
     human_input: HumanSubmission | None = None
     tool_policy: ToolPolicy | None = None
+    location: Location | None = None
 
     @model_validator(mode="after")
     def requires_resume(self):

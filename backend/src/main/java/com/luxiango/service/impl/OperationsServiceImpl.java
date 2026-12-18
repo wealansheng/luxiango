@@ -24,6 +24,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -141,15 +142,15 @@ public class OperationsServiceImpl implements OperationsService {
 
         // Agent 与交通服务并行探测；Agent 的健康响应中包含腾讯地图最近调用状态和用量回传状态。
         var agent = probe(chat.agentBaseUrl() + "/health/ready", "");
-        var transit = probe(config.chelaileBaseUrl + "/v1/health", config.chelaileApiKey);
         var agentState = new LinkedHashMap<>(agent.join());
+        var transit = agentState.remove("chelaile");
         result.put("tencent_map", agentState.remove("tencent_map"));
         if (result.get("tencent_map") == null) {
             // Agent 不可达时无法确认地图状态，明确显示为 unavailable，而不是假装没有配置。
             result.put("tencent_map", TencentHealth.sanitize(null, !"unavailable".equals(agentState.get("status"))));
         }
         result.put("agent", agentState);
-        result.put("chelaile", transit.join());
+        result.put("chelaile", transit == null ? Map.of("status", "unavailable") : transit);
         result.put("wechat", Map.of(
                 "configured",
                 !config.wechatAppId.isBlank() && !config.wechatAppSecret.isBlank()));
@@ -175,6 +176,10 @@ public class OperationsServiceImpl implements OperationsService {
                                 value.put("model_configured", flag);
                             }
                             if (url.equals(chat.agentBaseUrl() + "/health/ready")) {
+                                if (body.get("chelaile") instanceof Map<?,?> traffic) {
+                                    var status = traffic.get("status");
+                                    value.put("chelaile", Map.of("status", status instanceof String && Set.of("ok","unavailable","not_checked").contains(status) ? status : "unavailable"));
+                                }
                                 value.put("tencent_map", TencentHealth.sanitize(body.get("tencent_map"), true));
                                 value.put("usage_reporting", UsageStorage.status(
                                         body.get("usage_reporting"), usageStoreFingerprint));

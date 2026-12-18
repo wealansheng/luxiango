@@ -9,27 +9,53 @@ import MarkdownContent from '../../components/MarkdownContent.vue';
 import { cardFor } from '../../api/human';
 import { account, prepareLogin, requireAccount, restoreAccount } from '../../api/account';
 import { createConversation, getConversation } from '../../api/conversations';
+import { currentLocation } from '../../platform/location';
+import type { RequestLocation } from '../../types/chat';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
 const bottom = ref('');
 const preparing = ref(true), pageError = ref('');
+const locating = ref(false), manualPlace = ref(false), locationHint = ref('');
+const nearbyCity = ref(''), nearbyPlace = ref('');
+let locationGeneration = 0;
 let initialized = false;
-const canSend = computed(() => !!draft.value.trim() && !session.busy && !preparing.value);
+const canSend = computed(() => !!draft.value.trim() && !session.busy && !preparing.value && !locating.value);
 const waitingLabel = computed(() => session.showHumanInput && session.humanInput ? cardFor(session.humanInput).fields
   .filter(field => !field.visible_when).map(field => field.label).join('、') : '');
 const suggestions = ['查询上海 71 路公交', '人民广场有哪些站点？', '支持查询哪些城市？'];
 
-async function send(text = draft.value) {
-  if (preparing.value || session.busy || !text.trim() || !requireAccount()) return;
+async function send(text = draft.value, location?: RequestLocation) {
+  if (preparing.value || session.busy || locating.value && !location || !text.trim() || !requireAccount()) return;
   preparing.value = true; pageError.value = '';
   try {
     if (!session.conversationId) session.conversationId = (await createConversation()).id;
-    if (session.send(text)) draft.value = '';
+    if (session.send(text, location)) draft.value = '';
   } catch (error) { pageError.value = (error as Error).message; }
   finally { preparing.value = false; }
 }
-function newChat() { session.reset(); draft.value = ''; }
+async function locateNearby() {
+  if (preparing.value || session.busy || locating.value || !requireAccount()) return;
+  const generation = ++locationGeneration;
+  locating.value = true; locationHint.value = '';
+  try {
+    const location = await currentLocation();
+    if (generation !== locationGeneration) return;
+    manualPlace.value = false;
+    await send('查询我附近的站点', location);
+  } catch (error) {
+    if (generation !== locationGeneration) return;
+    locationHint.value = (error as Error).message;
+    manualPlace.value = true;
+  } finally { if (generation === locationGeneration) locating.value = false; }
+}
+async function queryPlace() {
+  if (!nearbyCity.value.trim() || !nearbyPlace.value.trim()) return;
+  await send(`查询${nearbyCity.value.trim()}市内${nearbyPlace.value.trim()}附近的站点`);
+  manualPlace.value = false;
+}
+function clearLocation() { locationGeneration++; locating.value = false; locationHint.value = ''; }
+function newChat() { clearLocation(); manualPlace.value = false; session.reset(); draft.value = ''; }
 function history() { uni.navigateTo({ url: '/pages/history/index' }); }
 function myAccount() { uni.navigateTo({ url: '/pages/account/index' }); }
 onLoad(async options => {
@@ -51,8 +77,8 @@ watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.st
   await nextTick();
   bottom.value = 'chat-bottom';
 });
-onHide(() => session.dispose());
-onUnload(() => session.dispose());
+onHide(() => { clearLocation(); session.dispose(); });
+onUnload(() => { clearLocation(); session.dispose(); });
 </script>
 
 <template>
@@ -100,7 +126,17 @@ onUnload(() => session.dispose());
     </scroll-view>
 
     <view class="composer-area">
-      <HumanInputCard v-if="session.humanInput" v-show="session.showHumanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event)" @cancel="session.cancelHuman()" />
+      <view class="nearby-actions">
+        <button :disabled="session.busy || preparing || locating" @tap="locateNearby">{{ locating ? '正在定位…' : '定位查附近' }}</button>
+        <button :disabled="session.busy || preparing || locating" @tap="manualPlace = !manualPlace">输入城市和地点</button>
+      </view>
+      <view v-if="manualPlace" class="nearby-form">
+        <text v-if="locationHint" role="status">{{ locationHint }}</text>
+        <input v-model="nearbyCity" aria-label="查询城市" placeholder="城市，如上海" :maxlength="40" :disabled="session.busy" :focus="manualPlace" />
+        <input v-model="nearbyPlace" aria-label="查询地点" placeholder="地点，如人民广场" :maxlength="100" :disabled="session.busy" />
+        <button :disabled="session.busy || preparing || !nearbyCity.trim() || !nearbyPlace.trim()" @tap="queryPlace">查询该地点附近</button>
+      </view>
+      <HumanInputCard v-if="session.humanInput" v-show="session.showHumanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event.values, $event.custom_values)" @cancel="session.cancelHuman()" />
       <view class="composer-label">
         <text>{{ waitingLabel ? `请补充${waitingLabel}` : '聊聊你的出行' }}</text><text v-if="session.busy" class="composer-status">回复中…</text>
         <!-- #ifdef MP-WEIXIN -->
@@ -117,6 +153,12 @@ onUnload(() => session.dispose());
 </template>
 
 <style scoped>
+.nearby-actions { display:flex; gap:12px; margin-bottom:10px; }
+.nearby-actions button { margin:0; background:transparent; color:var(--primary); font-size:12px; line-height:36px; padding:0 8px; }
+.nearby-actions button::after { border:0; }
+.nearby-form { display:flex; flex-direction:column; gap:10px; margin-bottom:12px; padding:12px; border:1px solid var(--border); border-radius:12px; font-size:13px; }
+.nearby-form input { padding:8px; min-height:36px; }
+.nearby-form button { margin:0; font-size:13px; }
 .new-chat, .suggestion, .retry, .send, .reset-mini { margin: 0; }
 .new-chat::after, .suggestion::after, .retry::after, .send::after, .reset-mini::after { border: none; }
 .reset-mini { background: transparent; color: var(--muted); font-size: 12px; line-height: 44px; padding: 0 4px; }

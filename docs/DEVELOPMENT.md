@@ -53,10 +53,6 @@ Windows 启动入口见 [README](../README.md)。`scripts/dev.ps1` 只对当前�
 Linux 可分别在各服务目录运行以下命令，启动前加载对应环境配置：
 
 ```bash
-# chelaile-api-server/
-npm ci --omit=dev --ignore-scripts
-node dist/api/server.js
-
 # agents/
 uv sync --locked
 .venv/bin/python -m uvicorn luxiango_agents.main:app --host 127.0.0.1 --port 8000
@@ -70,7 +66,7 @@ npm ci --ignore-scripts
 npm run dev:h5
 ```
 
-各命令是独立终端的启动步骤。Java 和 Python 的 `/health/ready` 只检查本地必要配置，不主动调用付费模型；服务就绪不能代替实际聊天验收。车来了使用 `/v1/health`，启用 API Key 后附带凭据。
+各命令是独立终端的启动步骤。Java 和 Python 的 `/health/ready` 只检查本地必要配置，不主动调用付费模型；服务就绪不能代替实际聊天验收。车来了状态在 Agent `/health/ready` 的 `chelaile` 字段中，区分本地城市资源准备和最近上游调用。
 
 本地模型协议替身只存在于 `scripts/e2e.py`，用于自动测试真实跨服务链路。正常服务没有自动模拟模式，缺少模型配置时不会伪造回答。
 
@@ -103,3 +99,9 @@ PM2 配置不会自动加载 `.env`。必要时设置 `PYTHON_BIN`、`JAVA_BIN` 
 账号、会话、请求明细、用量统计和工具调用日志保存在 MySQL；短期登录态、互斥锁、待确认卡片展示数据和用量快照使用 Redis。项目已提供 MyBatis-Plus 分层后端、中文管理端、两端登录与历史、个人小程序跳板扫码登录。当前配置、接口及验收以 [管理后台说明](ADMIN.md) 为准。
 
 用量与工具日志不再输出到控制台：用量快照通过 Redis 写入请求记录，工具调用日志保存在会话轮次的 `artifacts.tool_logs` 中，由管理后台会话详情按轮次展示。Agent 的 LangGraph 检查点仍为单进程内存，重启后的待确认任务仍不能恢复。
+
+## 附近查询与位置上下文
+
+六项交通能力在 Python Agent 进程内执行。聊天请求的可选 `location` 使用 WGS-84、秒级 Unix 采集时间和精度；只绑定本轮或短期确认检查点，不写入文本历史或用户默认地址。五分钟后必须重新获取。定位授权失败时在聊天页输入城市和地点；手动地点优先于本轮设备位置。
+
+城市与地标由真实搜索核验，GCJ-02 候选转换为 WGS-84 后查询附近。最近来车使用真实线路方向和站序，缺失 ETA 不推测。新增流程测试见 `agents/tests/test_upstream.py`、`app/miniapp/tests/location.test.ts`。可选实网验证：`agents/.venv/Scripts/python.exe scripts/transit_smoke.py`。

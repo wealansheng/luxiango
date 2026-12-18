@@ -5,7 +5,6 @@ to additionally exercise the external Chelaile search and route-planning upstrea
 """
 import argparse
 from uuid import uuid4
-from infra import isolated_storage, usage_snapshot
 from contextlib import nullcontext
 import json
 import os
@@ -21,6 +20,10 @@ import time
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+
+# Also support loading the fixture module from the Agent unittest working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from infra import isolated_storage, usage_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -191,7 +194,7 @@ def main():
     storage_context = isolated_storage()
     storage = storage_context.__enter__()
     client = None
-    transit_port, agent_port, backend_port = port(), port(), port()
+    agent_port, backend_port = port(), port()
     model = ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     processes = []
@@ -212,15 +215,10 @@ def main():
                 processes.append(process)
                 return process
 
-            transit = start("transit", [shutil.which("node"), "dist/api/server.js"], ROOT / "chelaile-api-server",
-                            {"PORT": str(transit_port), "HOST": "127.0.0.1", "API_KEY": "", "DATA_BASE_URL": "",
-                             "DATA_DIR": str(ROOT / "chelaile-api-server/data"), "LOG_REQUESTS": "false"})
-            wait_ready(f"http://127.0.0.1:{transit_port}/v1/health", transit)
             agent = start("agent", [sys.executable, "-m", "uvicorn", "luxiango_agents.main:app", "--host", "127.0.0.1",
                                     "--port", str(agent_port)], ROOT / "agents",
                           {**storage, "AGENT_API_TOKEN": token, "MODEL_API_KEY": "local-fixture-not-a-real-key",
                            "MODEL_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1", "MODEL_NAME": "fixture-model",
-                           "CHELAILE_BASE_URL": f"http://127.0.0.1:{transit_port}", "CHELAILE_API_KEY": "",
                            "LANGSMITH_TRACING": "false", "TENCENT_MAP_ENABLED": "false"})
             wait_ready(f"http://127.0.0.1:{agent_port}/health/ready", agent)
             backend = start("backend", [java_executable(), f"-Djava.io.tmpdir={directory}", "-jar", "target/luxiango-backend-0.1.0.jar"], ROOT / "backend",
@@ -336,7 +334,7 @@ def main():
             assert requests and requests == reported and model_name == "fixture-model", (requests, reported, model_name)
             print("PASS Agent -> Redis -> MySQL usage snapshots for every accepted request")
             assert ModelFixture.tool_results, "No real traffic tool result was observed"
-            print("PASS real Java -> LangGraph -> Chelaile HTTP tool chain; model only is a local fixture")
+            print("PASS real Java -> LangGraph -> in-process Chelaile tool chain; model only is a local fixture")
             if args.serve_ui:
                 built = ROOT / "app/miniapp/dist/build/h5"
                 if not (built / "index.html").exists():

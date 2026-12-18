@@ -1,19 +1,23 @@
 import asyncio
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 from ..errors import ChatError
 from .routing import STRATEGIES, normalize_plans, normalized, resolve_place
+from ..location import Location, executing_location, wgs_point
 
 
 class ChelaileProvider:
-    # 负责车来了 HTTP 契约与展示字段归一化；模型不直接接触原始上游响应。
+    # 内置交通能力与展示字段归一化；模型不直接接触原始上游响应。
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
 
     async def _get(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        if hasattr(self.client, "query"):
+            return await self.client.query(path, params)
         # 分块读取并限制响应体大小，不依赖上游提供正确的 Content-Length。
         try:
             async with self.client.stream("GET", path, params=params) as response:
@@ -122,3 +126,109 @@ class ChelaileProvider:
         })
         return {"city": matches[0]["cityName"], "city_id": city_id,
                 **normalize_plans(route, start, end, preference)}
+
+    async def _city(self, name):
+        data = await self._get("/v1/cities", {})
+        key = normalized(name.removesuffix("市"))
+        matches = [c for c in data["cities"] if key and normalized(c["cityName"].removesuffix("市")) == key]
+        if len(matches) == 1:
+            return matches[0]
+        return {"status": "needs_clarification" if not key else "no_coverage", "field": "city",
+                "message": "请填写查询城市。" if not key else "该城市暂无交通覆盖。"}
+
+    @staticmethod
+    def _choose(items, field, message):
+        return {"status": "needs_clarification", "field": field, "message": message, "candidates": items[:8]}
+
+    async def nearby_stops(self, city="", place="", place_address="", limit=5):
+        lat = lng = None
+        source = "specified_place" if place.strip() else "current_location"
+        if not place.strip():
+            try:
+                location = Location.model_validate(executing_location.get() or {})
+            except ValueError:
+                return self._choose([], "location", "请点击“定位查附近”，或填写城市和地点。")
+            lat, lng = location.latitude, location.longitude
+            try:
+                resolved = (await self._get("/v1/reverse-geocode", {"lat": str(lat), "lng": str(lng)})).get("city", "")
+            except ChatError:
+                resolved = ""
+            if isinstance(resolved, str) and resolved.strip():
+                if city.strip() and normalized(city.removesuffix("市")) != normalized(resolved.removesuffix("市")):
+                    return self._choose([{"name": resolved}], "city", "当前位置与填写城市不一致，请确认当前位置城市，或输入要查的城市和地点。")
+                city = resolved
+        selected = await self._city(city.strip())
+        if "status" in selected:
+            return selected
+        if place.strip():
+            data = await self._get("/v1/search", {"city_id": selected["cityId"], "keyword": place.strip()})
+            candidates = []
+            for item in [*data.get("pois", []), *data.get("stations", [])]:
+                name, address = item.get("name") or item.get("sn", ""), item.get("address", "")
+                if not name or place_address and normalized(address) != normalized(place_address):
+                    continue
+                if normalized(place) not in normalized(name + address) and normalized(name) not in normalized(place):
+                    continue
+                try:
+                    point = wgs_point(item.get("lat"), item.get("lng"), item.get("gpsType"))
+                except (ValueError, TypeError):
+                    continue
+                candidates.append({"name": name, "address": address, "point": point})
+            exact = [c for c in candidates if normalized(c["name"]) == normalized(place)]
+            candidates = exact or candidates
+            unique = {(*c["point"], c["name"]): c for c in candidates}
+            candidates = list(unique.values())
+            if len(candidates) != 1:
+                return self._choose([{k: c[k] for k in ("name", "address")} for c in candidates], "place", "请选择具体地点，或补充完整地址。")
+            lat, lng = candidates[0]["point"]
+        data = await self._get("/v1/stops/nearby", {"city_id": selected["cityId"], "lat": str(lat), "lng": str(lng), "limit": str(limit)})
+        return {"status": "ok" if data.get("stops") else "empty", "city": selected["cityName"],
+                "query_center": place.strip() or "当前位置", "location_source": source,
+                "queried_at": datetime.now(timezone.utc).isoformat(), **data}
+
+    async def _line(self, city, line, direction):
+        selected = await self._city(city.strip())
+        if "status" in selected:
+            return selected, None
+        data = await self._get("/v1/search", {"city_id": selected["cityId"], "keyword": line.strip()})
+        lines = data.get("lines", [])
+        key = normalized(line).removesuffix("路")
+        exact = [l for l in lines if normalized(l.get("name", "")).removesuffix("路") == key]
+        lines = exact or [l for l in lines if key and key in normalized(l.get("name", "")).removesuffix("路")]
+        candidates = []
+        for item in lines:
+            for d in item.get("directions") or [item]:
+                if d.get("lineId") and (not direction or normalized(direction) == normalized(d.get("endSn", ""))):
+                    candidates.append({"name": item.get("name", ""), **d})
+        candidates = list({c["lineId"]: c for c in candidates}.values())
+        if len(candidates) != 1:
+            return self._choose([{k: c.get(k, "") for k in ("name", "startSn", "endSn")} for c in candidates],
+                                "direction", "请选择线路和开往的终点；没有候选时请补充准确线路名称。"), None
+        detail = await self._get("/v1/lines/detail", {"city_id": selected["cityId"], "line_id": candidates[0]["lineId"]})
+        if not detail.get("stations"):
+            return {"status": "empty", "message": "该线路暂无可用公交详情，可能为地铁或已失效线路。"}, None
+        return {"city": selected["cityName"], "city_id": selected["cityId"], **detail}, candidates[0]["lineId"]
+
+    async def line_detail(self, city, line, direction=""):
+        data, line_id = await self._line(city, line, direction)
+        return {**data, **({"status": "ok", "queried_at": datetime.now(timezone.utc).isoformat()} if line_id else {})}
+
+    async def nearest_bus(self, city, line, station, direction=""):
+        data, line_id = await self._line(city, line, direction)
+        if line_id is None:
+            return data
+        matches = [s for s in data["stations"] if normalized(s.get("sn", "")) == normalized(station)
+                   or normalized(f'{s.get("sn", "")}（第{s.get("order")}站）') == normalized(station)]
+        if len(matches) != 1:
+            options = matches or data["stations"]
+            return self._choose([{"name": f'{s.get("sn", "")}（第{s.get("order")}站）'} for s in options[:8]], "station", "请确认该方向上的候车站名。")
+        stop = matches[0]
+        order = stop.get("order")
+        if isinstance(order, bool) or not isinstance(order, int) or order < 0:
+            raise ChatError("TRANSIT_UNAVAILABLE", "无法核验候车站序，请稍后重试。")
+        result = await self._get("/v1/lines/buses", {"city_id": data["city_id"], "line_id": line_id,
+                                  "target_order": str(order), "station_name": stop["sn"]})
+        buses = result.get("buses", [])
+        return {"status": "ok" if buses else "no_buses", "city": data["city"], "line": data["line"], "station": stop["sn"],
+                "queried_at": datetime.now(timezone.utc).isoformat(), "buses": buses,
+                "note": "到站时间为本次预测；无车辆不代表停运，缺少 ETA 时无法确认到站时间。"}

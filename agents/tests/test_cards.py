@@ -7,7 +7,7 @@ from pydantic import Field, ValidationError
 from luxiango_agents.config import Settings
 from luxiango_agents.errors import ChatError
 from luxiango_agents.graph import ChatGraph
-from luxiango_agents.graph.human import InputRequired, validate_submission
+from luxiango_agents.graph.human import InputRequired, validate_submission, submission_summary
 from luxiango_agents.human_schema import HumanInputRequest
 from luxiango_agents.providers.chelaile import ChelaileProvider
 from luxiango_agents.schemas import ChatRequest
@@ -22,6 +22,58 @@ class RecordingModel(PlanningModel):
     async def ainvoke(self, input, config=None, **kwargs):
         self.prompts.append(input)
         return await super().ainvoke(input, config, **kwargs)
+
+
+class OtherInputTests(unittest.TestCase):
+    def pending(self, multi=False):
+        return HumanInputRequest.model_validate({"question":"请选择","card":{"title":"确认","fields":[{
+            "key":"choice","type":"multi_select" if multi else "single_select","label":"地点","required":True,
+            "options":[{"value":str(n),"label":f"候选{n}"} for n in range(4)]}]}}).pending()
+
+    def test_custom_single_is_user_input_not_a_new_option(self):
+        pending=self.pending()
+        result=validate_submission(pending,{"choice":""},{"choice":"  其他地点  "})
+        self.assertEqual(result,{"choice":""})
+        self.assertIn("其他：其他地点",submission_summary(pending,result,{"choice":"其他地点"}))
+        for values, custom in [({"choice":"0"},{"choice":"新地点"}),({"choice":""},{"choice":" "}),
+                               ({"choice":""},{"unknown":"x"}),({"choice":""},{"choice":"x"*161})]:
+            with self.assertRaises(ChatError): validate_submission(pending,values,custom)
+
+    def test_multi_custom_counts_toward_limit_and_preserves_normal_options(self):
+        pending=self.pending(True)
+        self.assertEqual(validate_submission(pending,{"choice":["0"]},{"choice":"新地点"}),{"choice":["0"]})
+        self.assertIn("候选0、其他：新地点",submission_summary(pending,{"choice":["0"]},{"choice":"新地点"}))
+        with self.assertRaises(ChatError): validate_submission(pending,{"choice":["0","1","2","3"]},{"choice":"新地点"})
+
+    def test_custom_cannot_fill_a_hidden_or_text_field(self):
+        pending=HumanInputRequest.model_validate({"question":"请选择","card":{"title":"确认","fields":[
+            {"key":"mode","type":"single_select","label":"方式","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}]},
+            {"key":"hidden","type":"single_select","label":"隐藏","options":[{"value":"x","label":"X"}],"visible_when":{"field":"mode","value":"b"}},
+            text_field("city") ]}}).pending()
+        for custom in ({"hidden":"绕过"},{"city":"上海"}):
+            with self.assertRaises(ChatError): validate_submission(pending,{"mode":"a","city":"上海"},custom)
+
+
+class OtherInputRoundtripTests(unittest.IsolatedAsyncioTestCase):
+    async def test_other_text_survives_resume_separately_from_real_candidates(self):
+        fields=[{"key":"meeting","type":"single_select","label":"集合地点","required":True,
+                 "options":[{"value":"verified_0","label":"真实候选"}]}]
+        model=RecordingModel(responses=[ask_call("other",fields),AIMessage(content="已确认地点"),AIMessage(content="已收到其他集合地点。")])
+        fixture=RoutingFixture()
+        async with fixture.client() as client:
+            graph=ChatGraph(model,create_tools(ChelaileProvider(client)),Settings(_env_file=None))
+            paused=(await run(graph,"确认集合地点"))[0]
+            with self.assertRaises(ChatError):
+                _=[value async for value in graph.stream(ChatRequest(messages=[],message="确认",resume_token=paused.resume_token,
+                    human_input={"action":"submit","values":{"meeting":"verified_0"},"custom_values":{"meeting":"新的地点"}}))]
+            self.assertIn(paused.resume_token,graph.pending.entries)
+            output=[value async for value in graph.stream(ChatRequest(messages=[],message="确认",resume_token=paused.resume_token,
+                human_input={"action":"submit","values":{"meeting":""},"custom_values":{"meeting":" 新的地点 "}}))]
+        self.assertIn("其他集合地点","".join(output))
+        payload=next(json.loads(message.content) for message in model.prompts[1] if isinstance(message,ToolMessage))
+        self.assertEqual(payload["values"],{"meeting":""})
+        self.assertEqual(payload["custom_values"],{"meeting":"新的地点"})
+        self.assertIn("其他：新的地点",payload["text"])
 
 
 def custom_fields():

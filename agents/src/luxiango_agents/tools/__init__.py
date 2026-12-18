@@ -33,6 +33,25 @@ class RouteInput(BaseModel):
     destination_address: str = Field(default="", max_length=160, description="用户确认的终点候选地址，用于同名地点消歧；未确认时留空")
 
 
+class NearbyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    city: str = Field(default="", max_length=40, description="用户确认的城市；本轮授权定位时可由服务端解析")
+    place: str = Field(default="", max_length=100, description="用户明确指定地点；留空使用本轮位置。无位置时提示点击定位查附近或填写城市地点")
+    place_address: str = Field(default="", max_length=160, description="用户确认的候选地址，用于消歧")
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class LineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    city: str = Field(min_length=1, max_length=40, pattern=r"\S")
+    line: str = Field(min_length=1, max_length=100, pattern=r"\S", description="用户要查的线路名称，不传内部 ID")
+    direction: str = Field(default="", max_length=100, description="用户确认的开往终点名；缺少时返回真实候选，须用卡片选择")
+
+
+class BusInput(LineInput):
+    station: str = Field(min_length=1, max_length=160, pattern=r"\S", description="用户确认的候车站名；不得自行生成站序")
+
+
 def create_tools(provider: ChelaileProvider, map_provider=None, map_budget_seconds=20):
     planner = TransitPlanner(provider, map_provider, map_budget_seconds)
     # 人机交互是结构化工具意图，是否调用由 Agent 判断，副作用由图管理。
@@ -74,12 +93,33 @@ def create_tools(provider: ChelaileProvider, map_provider=None, map_budget_secon
 
         任何继续任务必需的确认信息缺失（如城市、起点、终点、同名地点地址确认）时，必须用本工具发卡片，不能用普通文本追问，不能假定城市或自行补默认值。
         用结构化 question 和 card 描述本次问题。字段 key、标签、类型、选项、必填与默认值均按实际需求生成。
-        支持 text、single_select、multi_select 和条件显示。尽量让用户做选择而不是填空：同名地点/地址、路线偏好等有真实候选时优先使用 single_select 或 multi_select（地点/地址来自工具返回候选，路线偏好用单选）；城市字段使用 text 让用户输入城市名，不提供固定城市选项；仅当无法枚举时才用 text 并给出 placeholder。城市等未确认字段不要设置默认值。
+        支持 text、single_select、multi_select 和条件显示。尽量让用户做选择而不是填空：同名地点/地址、路线偏好等有真实候选时优先使用 single_select 或 multi_select（地点/地址来自工具返回候选，路线偏好用单选）；每个选择控件自带 placeholder 为“其他”的输入框，不再添加重复其他选项或说明字段。城市字段使用 text 让用户输入城市名，不提供固定城市选项；仅当无法枚举时才用 text 并给出 placeholder。城市等未确认字段不要设置默认值。
         只问继续任务所必需的信息，不附加固定偏好表单。信息足够时直接使用业务工具或回答，不调用本工具。调用时不要同时执行其他业务工具。
         """
         return {"status": "waiting_for_user"}
 
-    tools = [list_cities, search_transit, plan_transit_route, request_human_input]
+    @tool(args_schema=NearbyInput)
+    async def nearby_stops(city: str = "", place: str = "", place_address: str = "", limit: int = 5) -> dict:
+        """查询本人当前位置或指定城市地点附近的站点、线路和来车摘要。本人位置由请求上下文取得，禁止模型传坐标。
+        无授权位置时引导点击“定位查附近”或用卡片填写城市地点；用户明确地点优先。候选歧义必须用卡片确认。
+        """
+        return await provider.nearby_stops(city, place, place_address, limit)
+
+    @tool(args_schema=LineInput)
+    async def line_detail(city: str, line: str, direction: str = "") -> dict:
+        """查询公交线路详情：方向、有序站点、首末班、票价和车辆。内部核验城市与线路，不必先查城市或搜索。
+        缺方向时先取得候选，再用卡片让用户选择开往终点；地铁或失效线路可能无详情。
+        """
+        return await provider.line_detail(city, line, direction)
+
+    @tool(args_schema=BusInput)
+    async def nearest_bus(city: str, line: str, station: str, direction: str = "") -> dict:
+        """查询指定方向、候车站最近来车及本次预计到站，不需要定位。内部核验真实线路和站序。
+        needs_clarification 时使用卡片确认方向、站名。无车辆不表示停运；无 ETA 时说明未知，不用路线估时冒充到站。
+        """
+        return await provider.nearest_bus(city, line, station, direction)
+
+    tools = [list_cities, search_transit, plan_transit_route, request_human_input, nearby_stops, line_detail, nearest_bus]
     if map_provider is not None:
         tools.append(plan_map_route)
     return tools

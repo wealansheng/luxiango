@@ -1,6 +1,7 @@
 export interface Message { role: 'user' | 'assistant'; content: string }
+export interface RequestLocation { latitude: number; longitude: number; coordinate_system: 'wgs84'; accuracy_meters: number; captured_at: number }
 export type HumanValues = Record<string, string | string[]>;
-export interface HumanSubmission { action: 'submit' | 'cancel'; values: HumanValues }
+export interface HumanSubmission { action: 'submit' | 'cancel'; values: HumanValues; custom_values?: Record<string, string> }
 export interface HumanOption { value: string; label: string; description?: string }
 interface HumanFieldBase { key: string; label: string; required: boolean; visible_when?: { field: string; value: string } }
 export type HumanField = HumanFieldBase & (
@@ -16,7 +17,7 @@ export interface RouteData {
   preference: 'recommended' | 'fewer_transfers' | 'less_walking' | 'fastest';
   duration_seconds: number; walking_distance_meters: number | null; transfers: number; lines: string[];
 }
-export interface ChatRequest { messages: Message[]; message: string; resume_token?: string; human_input?: HumanSubmission; conversation_id?: string; client_message_id?: string; client_request_id?: string }
+export interface ChatRequest { messages: Message[]; message: string; location?: RequestLocation; resume_token?: string; human_input?: HumanSubmission; conversation_id?: string; client_message_id?: string; client_request_id?: string }
 export type ChatEvent =
   | { type: 'answer_delta'; content: string }
   | { type: 'status'; stage: 'answer'; message: string }

@@ -6,10 +6,14 @@ import java.util.List;
 import tools.jackson.databind.JsonNode;
 
 /** 对外聊天请求；历史只允许用户与助手文本，恢复凭据和表单按需携带。 */
-public record AgentChatDTO(List<Message> messages, String message, String resume_token, JsonNode human_input) {
+public record AgentChatDTO(List<Message> messages, String message, String resume_token, JsonNode human_input, LocationDTO location) {
+    public AgentChatDTO(List<Message> messages, String message, String resume_token, JsonNode human_input) {
+        this(messages,message,resume_token,human_input,null);
+    }
     public record Message(String role, String content) {}
 
     public boolean valid(ChatProperties p) {
+        if (location != null && !location.valid()) return false;
         // 表单不能脱离暂停会话单独提交；具体选项是否合法由 Agent 的检查点再次校验。
         if (messages == null || messages.size() > p.maxHistoryMessages() || !validText(message, p)) return false;
         if (resume_token != null && !resume_token.matches("[A-Za-z0-9_-]{43}")) return false;

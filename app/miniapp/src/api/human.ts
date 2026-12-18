@@ -70,17 +70,29 @@ export function submittedValues(card: HumanCard, values: HumanValues): HumanValu
   }));
 }
 
-export function validateValues(card: HumanCard, values: HumanValues): Record<string, string> {
+export function submittedCustomValues(card: HumanCard, values: HumanValues, custom: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(visibleFields(card, values).filter(field => field.type !== 'text' && custom[field.key]?.trim())
+    .map(field => [field.key, custom[field.key].trim()]));
+}
+
+export function validateValues(card: HumanCard, values: HumanValues, custom: Record<string, string> = {}): Record<string, string> {
   const errors: Record<string, string> = {};
-  for (const field of visibleFields(card, values)) {
+  const visible = visibleFields(card, values);
+  for (const [key, value] of Object.entries(custom)) {
+    if (!visible.some(field => field.key === key && field.type !== 'text') || typeof value !== 'string' || value.length > 160) {
+      errors[key] = '其他输入无效，最多160个字符';
+    }
+  }
+  for (const field of visible) {
     const value = values[field.key] ?? field.default;
-    if (field.required && (!value || Array.isArray(value) && !value.length || typeof value === 'string' && !value.trim())) {
+    const other = typeof custom[field.key] === 'string' ? custom[field.key].trim() : '';
+    if (field.required && !other && (!value || Array.isArray(value) && !value.length || typeof value === 'string' && !value.trim())) {
       errors[field.key] = `请填写或选择${field.label}`;
     } else if (field.type === 'text' && (typeof value !== 'string' || value.length > field.max_length)) {
       errors[field.key] = `${field.label}最多${field.max_length}个字符`;
-    } else if (field.type === 'single_select' && (typeof value !== 'string' || value && !field.options.some(option => option.value === value))) {
+    } else if (field.type === 'single_select' && (typeof value !== 'string' || other && value || value && !field.options.some(option => option.value === value))) {
       errors[field.key] = `请选择有效的${field.label}`;
-    } else if (field.type === 'multi_select' && Array.isArray(value) && value.length > 4) {
+    } else if (field.type === 'multi_select' && Array.isArray(value) && value.length + Number(!!other) > 4) {
       errors[field.key] = `${field.label}最多选择4项`;
     } else if (field.type === 'multi_select' && (!Array.isArray(value) || new Set(value).size !== value.length
       || value.some(key => !field.options.some(option => option.value === key)))) {
@@ -90,15 +102,17 @@ export function validateValues(card: HumanCard, values: HumanValues): Record<str
   return errors;
 }
 
-export function humanSummary(card: HumanCard, values: HumanValues): string {
+export function humanSummary(card: HumanCard, values: HumanValues, custom: Record<string, string> = {}): string {
   return visibleFields(card, values).map(field => {
     const value = values[field.key];
-    if (value === undefined || value === '') return '';
+    const other = custom[field.key]?.trim();
+    if ((value === undefined || value === '') && !other) return '';
     const label = (key: string) => {
       const option = field.type === 'text' ? undefined : field.options.find(item => item.value === key);
       return option ? option.label + (option.description ? `（${option.description}）` : '') : key;
     };
-    const text = Array.isArray(value) ? value.map(label).join('、') || '未选择' : label(value);
+    const selected = Array.isArray(value) ? value.map(label).join('、') : value ? label(value) : '';
+    const text = [selected, other ? `其他：${other}` : ''].filter(Boolean).join('、') || '未选择';
     return `${field.label}：${text}`;
   }).filter(Boolean).join('；') || '已提交信息';
 }

@@ -152,7 +152,7 @@ public class ConversationServiceImpl implements ConversationService {
             history.add(new AgentChatDTO.Message("user", (String) turn.get("user_text")));
             history.add(new AgentChatDTO.Message("assistant", (String) turn.get("assistant_text")));
         }
-        var agent = new AgentChatDTO(history, dto.message(), dto.resume_token(), dto.human_input());
+        var agent = new AgentChatDTO(history, dto.message(), dto.resume_token(), dto.human_input(), dto.location());
         if (!agent.valid(limits)) {
             throw ApiException.bad("消息无效或会话已超出上下文限制，请新建对话。");
         }

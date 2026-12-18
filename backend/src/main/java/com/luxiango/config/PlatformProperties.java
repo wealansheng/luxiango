@@ -13,7 +13,6 @@ public class PlatformProperties {
     public String wechatAppId = "", wechatAppSecret = "", wechatBaseUrl = "https://api.weixin.qq.com";
     public String wechatCodeEnv = "release";
     public boolean wechatCodeCheckPath = true;
-    public String chelaileBaseUrl = "http://127.0.0.1:8787", chelaileApiKey = "";
     public void setBootstrapUsername(String v) { bootstrapUsername = v; }
     public void setBootstrapPassword(String v) { bootstrapPassword = v; }
     public void setCookieSecure(boolean v) { cookieSecure = v; }
@@ -23,6 +22,4 @@ public class PlatformProperties {
     public void setWechatBaseUrl(String v) { wechatBaseUrl = v; }
     public void setWechatCodeEnv(String v) { if(!java.util.Set.of("release","trial","develop").contains(v)) throw new IllegalArgumentException("Invalid WeChat environment"); wechatCodeEnv=v; }
     public void setWechatCodeCheckPath(boolean v) { wechatCodeCheckPath=v; }
-    public void setChelaileBaseUrl(String v) { chelaileBaseUrl = v; }
-    public void setChelaileApiKey(String v) { chelaileApiKey = v; }
 }

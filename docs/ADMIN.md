@@ -20,7 +20,6 @@ uv sync --project agents --locked
 # 独立终端启动；数据库和 Redis 需已就绪。
 .\scripts\dev.ps1 backend
 .\scripts\dev.ps1 agents
-.\scripts\dev.ps1 chelaile
 .\scripts\dev.ps1 miniapp
 .\scripts\dev.ps1 admin
 ```
@@ -49,7 +48,7 @@ H5 与管理端使用不同 Path 的 HttpOnly、SameSite=Strict Cookie。先 `GE
 
 ## 服务管理与工具策略
 
-“运行监控 → 服务管理”列出全部五个业务工具：`plan_transit_route`、`plan_map_route`、`list_cities`、`search_transit`、`request_human_input`。可设置启停、优先级、工具描述提示词和规划 Agent 提示词，并查看 Agent 是否已配置相应工具。提示词留空使用内置版本；支持查看内置内容、恢复单项提示词和恢复全部默认配置。Agent 暂时不可连接时仍可保存策略，界面明确提示状态未知。
+“运行监控 → 服务管理”列出八个工具：`plan_transit_route`、`plan_map_route`、`list_cities`、`search_transit`、`request_human_input`、`nearby_stops`、`line_detail`、`nearest_bus`。可设置启停、优先级、工具描述提示词和规划 Agent 提示词，并查看 Agent 是否已配置相应工具。提示词留空使用内置版本；支持查看内置内容、恢复单项提示词和恢复全部默认配置。Agent 暂时不可连接时仍可保存策略，界面明确提示状态未知。
 
 优先级为 1–999 的不同整数，数字越小越优先；工具按优先级提供给规划 Agent，具体任务仍需使用适用工具。默认路线工具为已启用且在 Agent 实际可用的路线工具中优先级最高者，执行层校正路线工具选择，并按实际执行的工具记录日志与次数。用户明确要求使用腾讯地图或指定 `plan_map_route` 时优先尊重该选择；指定工具禁用或未配置时不擅自替换。信息确认后继续保留原需求中的工具选择。
 
@@ -117,3 +116,5 @@ mvn -f backend/pom.xml test
 若请求明细长时间为“待回传”，先查看“服务状态 → AI Agent → 用量回传”。此检查对比两端 Redis 的主机、端口、数据库编号和命名空间指纹，并检查 Agent 的 Redis 连通性，不暴露密码或地址。两端都必须明确配置相同的 `REDIS_DATABASE` 与 `REDIS_NAMESPACE`；例如后端使用 6 号库时，`agents/.env` 也需设置 `REDIS_DATABASE=6`。修改后重启 Agent，通常在请求结束后五秒内入库。Agent 旧进程会提示重启更新。已有真实快照可以按请求 ID 迁入正确数据库后由后端幂等补录，不应使用估算值填补缺失统计。
 
 联网搜索已移除，后台不再统计搜索次数；V4 迁移删除旧搜索次数与历史来源字段，V5 迁移增加模型、工具与腾讯地图调用次数字段，Redis 启动清理保留 Token 和 TTL。请求记录中的“调用明细”按工具和执行次数列出，腾讯 API 与工具调用分别计数。
+
+已有五工具配置在读取时兼容升级，保留原有启停、优先级与提示词；保存时按完整八工具配置提交。交通能力状态取自 Agent，状态探测不请求独立交通进程。

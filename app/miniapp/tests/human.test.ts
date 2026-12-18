@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { humanSummary, initialValues, parseHumanCard, submittedValues, validateValues } from '../src/api/human';
+import { humanSummary, initialValues, parseHumanCard, submittedValues, submittedCustomValues, validateValues } from '../src/api/human';
 import { ChatSession } from '../src/api/session';
 import type { ChatRequest, HumanCard, StreamCallbacks } from '../src/types/chat';
 
@@ -65,6 +65,34 @@ test('conditional text fields are required only when custom choice is selected',
   assert.deepEqual(submittedValues(choices, { origin_choice: 'choice_0', origin: 'hidden' }), { origin_choice: 'choice_0' });
   assert.ok(validateValues(choices, { origin_choice: 'custom', origin: '' }).origin);
   assert.match(humanSummary(choices, { origin_choice: 'choice_0' }), /黄浦区/);
+});
+
+test('single-choice other text satisfies required input and cannot impersonate a declared option', () => {
+  const single: HumanCard = {...card,fields:[{...card.fields[1],default:''}]};
+  assert.deepEqual(validateValues(single,{preference:''},{preference:'  少走楼梯  '}),{});
+  assert.deepEqual(submittedCustomValues(single,{preference:''},{preference:'  少走楼梯  '}),{preference:'少走楼梯'});
+  assert.match(humanSummary(single,{preference:''},{preference:'少走楼梯'}),/其他：少走楼梯/);
+  assert.ok(validateValues(single,{preference:'recommended'},{preference:'步行'}).preference);
+  assert.ok(validateValues(single,{preference:''},{preference:'   '}).preference);
+  assert.ok(validateValues(single,{preference:''},{preference:'x'.repeat(161)}).preference);
+  assert.ok(validateValues(single,{preference:''},{unknown:'注入'}).unknown);
+});
+
+test('multi-choice other text coexists with declared options and counts toward the four-item limit', () => {
+  const multi: HumanCard = {...card,fields:[{key:'interests',label:'兴趣',type:'multi_select',required:true,default:[],
+    options:['a','b','c','d'].map(value=>({value,label:value}))}]};
+  assert.deepEqual(validateValues(multi,{interests:[]},{interests:'骑行'}),{});
+  assert.deepEqual(validateValues(multi,{interests:['a','b','c']},{interests:'骑行'}),{});
+  assert.ok(validateValues(multi,{interests:['a','b','c','d']},{interests:'骑行'}).interests);
+  assert.match(humanSummary(multi,{interests:['a']},{interests:'骑行'}),/a、其他：骑行/);
+});
+
+test('other input is submitted as user text separately from verified option values', () => {
+  const {session,calls}=setup();
+  assert.equal(session.submitHuman({origin:'人民广场',preference:'',display_options:['walking']},{preference:'少走楼梯'}),true);
+  assert.deepEqual(calls[1].request.human_input?.custom_values,{preference:'少走楼梯'});
+  assert.equal(calls[1].request.human_input?.values.preference,'');
+  assert.match(calls[1].request.message,/其他：少走楼梯/);
 });
 
 function setup() {

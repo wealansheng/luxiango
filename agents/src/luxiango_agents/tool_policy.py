@@ -5,13 +5,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-TOOL_NAMES = ("plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input")
+TOOL_NAMES = ("plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input", "nearby_stops", "line_detail", "nearest_bus")
 ROUTE_TOOLS = {"plan_transit_route", "plan_map_route"}
 
 
 class ToolSetting(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: Literal["plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input"]
+    name: Literal["plan_transit_route", "plan_map_route", "list_cities", "search_transit", "request_human_input", "nearby_stops", "line_detail", "nearest_bus"]
     enabled: bool
     priority: int = Field(ge=1, le=999)
     prompt: str = Field(max_length=4000)
@@ -19,13 +19,13 @@ class ToolSetting(BaseModel):
 
 class ToolPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    tools: list[ToolSetting] = Field(min_length=5, max_length=5)
+    tools: list[ToolSetting] = Field(min_length=8, max_length=8)
     planning_prompt: str = Field(max_length=8000)
     map_fallback_enabled: bool
 
     @model_validator(mode="after")
     def valid_tools(self):
-        if {tool.name for tool in self.tools} != set(TOOL_NAMES) or len({tool.priority for tool in self.tools}) != 5:
+        if {tool.name for tool in self.tools} != set(TOOL_NAMES) or len({tool.priority for tool in self.tools}) != len(TOOL_NAMES):
             raise ValueError("all tools and unique priorities required")
         if not self.enabled("request_human_input"):
             raise ValueError("human input is required")

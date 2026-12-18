@@ -84,7 +84,7 @@ class HumanCard(Contract):
 
 
 class HumanInputRequest(Contract):
-    question: str = Field(min_length=1, max_length=600, pattern=r"\S", description="向用户说明需要补充或选择什么，不包含内部推理；缺少必要信息时用卡片追问，能枚举候选时优先让用户选择而非填写，城市字段由用户输入")
+    question: str = Field(min_length=1, max_length=600, pattern=r"\S", description="向用户说明需要补充或选择什么，不包含内部推理；优先基于真实候选生成单选或多选，控件自带其他输入框，不生成重复其他项；不能可靠枚举时用文本，城市字段由用户输入")
     card: HumanCard
 
     def pending(self) -> dict:

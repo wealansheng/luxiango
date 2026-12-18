@@ -16,7 +16,7 @@ public class ToolPolicyServiceImpl implements ToolPolicyService {
     public Map<String,Object> read() {
         var row = db.read();
         var stored = db.object(String.valueOf(row.get("config")));
-        row.put("config", stored.isEmpty() ? ToolPolicy.defaults() : ToolPolicy.validate(stored));
+        row.put("config", stored.isEmpty() ? ToolPolicy.defaults() : ToolPolicy.upgrade(stored));
         row.put("defaults", ToolPolicy.defaults());
         row.put("catalog", ToolPolicy.catalog());
         return row;
@@ -25,7 +25,7 @@ public class ToolPolicyServiceImpl implements ToolPolicyService {
     /** Read once for each internal request, including clarification resumes. */
     public Map<String,Object> snapshot() {
         var stored = db.snapshot();
-        return stored.isEmpty() ? ToolPolicy.defaults() : ToolPolicy.validate(stored);
+        return stored.isEmpty() ? ToolPolicy.defaults() : ToolPolicy.upgrade(stored);
     }
 
     @Transactional
