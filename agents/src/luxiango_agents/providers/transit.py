@@ -2,6 +2,7 @@
 import asyncio
 
 from ..errors import ChatError
+from ..tool_policy import executing_policy
 
 
 class TransitPlanner:
@@ -9,14 +10,16 @@ class TransitPlanner:
         self.primary, self.maps, self.budget_seconds = primary, maps, budget_seconds
 
     async def plan_route(self, *args, **kwargs):
+        policy = executing_policy.get()
+        allow_maps = self.maps is not None and (policy is None or policy.enabled("plan_map_route") and policy.map_fallback_enabled)
         try:
             original = await self.primary.plan_route(*args, **kwargs)
         except ChatError as exc:
-            if exc.code != "TRANSIT_UNAVAILABLE" or self.maps is None:
+            if exc.code != "TRANSIT_UNAVAILABLE" or not allow_maps:
                 raise
             original = {"status": "unavailable", "message": "暂时无法查询公共交通路线。"}
         retry = original.get("status") in {"no_coverage", "empty", "no_routes", "unavailable"} or original.get("reason") == "place_not_found"
-        if not retry or self.maps is None:
+        if not retry or not allow_maps:
             return original
         try:
             async with asyncio.timeout(self.budget_seconds):

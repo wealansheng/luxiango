@@ -1,5 +1,5 @@
 import type { Menu, User } from './api';
-export const registered = new Map([['Dashboard', '/dashboard'], ['Admins', '/admins'], ['Roles', '/roles'], ['Permissions', '/permissions'], ['Dictionaries', '/dictionaries'], ['Users', '/users'], ['Conversations', '/conversations'], ['Usage', '/usage'], ['Requests', '/requests'], ['Logs', '/logs'], ['Online', '/online'], ['Services', '/services']]);
+export const registered = new Map([['Dashboard', '/dashboard'], ['Admins', '/admins'], ['Roles', '/roles'], ['Permissions', '/permissions'], ['Dictionaries', '/dictionaries'], ['Users', '/users'], ['Conversations', '/conversations'], ['Usage', '/usage'], ['Requests', '/requests'], ['Logs', '/logs'], ['Online', '/online'], ['Services', '/services'], ['ServiceManagement', '/service-management']]);
 export interface MenuNode extends Menu { children: MenuNode[] }
 export function menuTreeFor(user: User): MenuNode[] {
   const index = new Map(user.menus.map(menu => [menu.id, menu]));

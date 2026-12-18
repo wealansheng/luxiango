@@ -157,6 +157,34 @@ class PlatformIntegrationTest {
             assertEquals("quota_exceeded",((Map<?,?>)health.data.get("tencent_map")).get("status"));assertFalse(((Map<?,?>)health.data.get("agent")).containsKey("tencent_map"));assertFalse(health.text.contains("private-secret"));
         } finally { MAP_HEALTH.set("{\"enabled\":true,\"configured\":true,\"status\":\"not_checked\"}"); }
     }
+    @Test void toolPolicyIsVersionedProtectedAndForwardedFromStorage() throws Exception {
+        String path="/api/admin/v1/service-management";
+        var original=operations.one("SELECT config,revision FROM agent_tool_policy WHERE id=1");
+        var loaded=admin.call(path,"GET",null);assertEquals(200,loaded.status,loaded.text);
+        assertEquals(5,((List<?>)loaded.data.get("catalog")).size());
+        var config=com.luxiango.common.ToolPolicy.defaults();
+        @SuppressWarnings("unchecked") var tools=(List<Map<String,Object>>)config.get("tools");
+        tools.get(0).put("priority",20);tools.get(1).put("priority",10);
+        long revision=((Number)loaded.data.get("revision")).longValue();
+        try {
+            var saved=admin.call(path,"PUT",Map.of("revision",revision,"config",config));assertEquals(200,saved.status,saved.text);
+            assertEquals(revision+1,((Number)saved.data.get("revision")).longValue());
+            assertEquals(409,admin.call(path,"PUT",Map.of("revision",revision,"config",config)).status);
+            tools.get(4).put("enabled",false);
+            assertEquals(400,admin.call(path,"PUT",Map.of("revision",revision+1,"config",config)).status);
+            tools.get(4).put("enabled",true);
+            String csrf=admin.csrf;admin.csrf="invalid";
+            try {assertEquals(403,admin.call(path,"PUT",Map.of("revision",revision+1,"config",config)).status);}finally{admin.csrf=csrf;}
+            Browser user=new Browser();user.register(username());String conversation=user.conversation();
+            var request=chat(conversation,"tool-policy");request.put("tool_policy",Map.of("injected",true));
+            assertEquals(200,user.call("/api/v1/chat/stream","POST",request).status);
+            var forwarded=json.readTree(LAST_BODY.get()).get("tool_policy");
+            assertFalse(forwarded.has("injected"));assertEquals(10,forwarded.get("tools").get(1).get("priority").asInt());
+            assertTrue(operations.count("SELECT COUNT(*) FROM audit_log WHERE target_id='service-management' AND action='PUT:save' AND success=TRUE")>0);
+        } finally {
+            operations.update("UPDATE agent_tool_policy SET config=?,revision=? WHERE id=1",String.valueOf(original.get("config")),original.get("revision"));
+        }
+    }
     @Test void toolLogsAreRecordedForAdminConversationDetailButHiddenFromOwners() throws Exception {
         Browser user=new Browser();user.register(username());String conversation=user.conversation();
         assertEquals(200,user.call("/api/v1/chat/stream","POST",chat(conversation,"tool-log")).status);
@@ -209,6 +237,8 @@ class PlatformIntegrationTest {
         String auditorRole=(String)operations.one("SELECT id FROM sys_role WHERE code='auditor'").get("id"),name=username();var added=admin.call("/api/admin/v1/admins","POST",Map.of("username",name,"display_name","审计人员","password",INITIAL,"enabled",true,"role_ids",List.of(auditorRole)));assertEquals(200,added.status,added.text);
         Browser auditor=new Browser();auditor.csrf(true);assertEquals(200,auditor.call("/api/admin/v1/auth/login","POST",Map.of("username",name,"password",INITIAL)).status);assertEquals(200,auditor.call("/api/admin/v1/auth/password","POST",Map.of("old_password",INITIAL,"new_password",PASSWORD)).status);auditor.csrf(true);auditor.call("/api/admin/v1/auth/login","POST",Map.of("username",name,"password",PASSWORD));
         assertEquals(200,auditor.call("/api/admin/v1/logs","GET",null).status);assertEquals(403,auditor.call("/api/admin/v1/conversations/"+UUID.randomUUID(),"GET",null).status);assertEquals(403,auditor.call("/api/admin/v1/users","GET",null).status);
+        assertEquals(403,auditor.call("/api/admin/v1/service-management","GET",null).status);
+        assertEquals(403,auditor.call("/api/admin/v1/service-management","PUT",Map.of("revision",0,"config",com.luxiango.common.ToolPolicy.defaults())).status);
     }
     @Test void pendingInputSecretsStayOutOfMysqlAndRetentionClearsExpiredContent() throws Exception {
         Browser user=new Browser();user.register(username());String conversation=user.conversation();var payload=chat(conversation,"need-input");var response=user.call("/api/v1/chat/stream","POST",payload);assertEquals(200,response.status,response.text);

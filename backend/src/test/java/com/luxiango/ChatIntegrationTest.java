@@ -98,7 +98,9 @@ class ChatIntegrationTest {
         when(sessions.redis()).thenReturn(redis);when(redis.opsForValue()).thenReturn(values);when(values.setIfAbsent(anyString(),anyString(),any(Duration.class))).thenReturn(true);
         when(records.begin(any(ChatStreamDTO.class),anyString())).thenAnswer(invocation->{ ChatStreamDTO dto=invocation.getArgument(0);
             return new ConversationService.Started(UUID.randomUUID().toString(),json.writeValueAsBytes(new AgentChatDTO(List.of(),dto.message(),dto.resume_token(),dto.human_input()))); });
-        readers=Executors.newVirtualThreadPerTaskExecutor();service=new ChatServiceImpl(new AgentClient(properties),json,properties,readers,records,sessions);
+        var policies = mock(com.luxiango.service.ToolPolicyService.class);
+        when(policies.snapshot()).thenReturn(Map.of());
+        readers=Executors.newVirtualThreadPerTaskExecutor();service=new ChatServiceImpl(new AgentClient(properties,policies,json),json,properties,readers,records,sessions);
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new Identity(UUID.randomUUID().toString(),"user","测试",false,0,"fixture"),null,List.of()));
     }
     @AfterEach void cleanup() { readers.close();SecurityContextHolder.clearContext(); }

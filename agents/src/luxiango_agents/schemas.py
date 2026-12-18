@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .config import Settings
+from .tool_policy import ToolPolicy
 
 
 class HistoryMessage(BaseModel):
@@ -45,6 +46,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     resume_token: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
     human_input: HumanSubmission | None = None
+    tool_policy: ToolPolicy | None = None
 
     @model_validator(mode="after")
     def requires_resume(self):

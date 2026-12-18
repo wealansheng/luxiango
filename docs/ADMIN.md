@@ -47,6 +47,18 @@ H5 与管理端使用不同 Path 的 HttpOnly、SameSite=Strict Cookie。先 `GE
 
 菜单图标可在编辑目录或页面时选择，选项提供中文名称和图形预览；留空使用默认图标。迁移 `V3__menu_icons.sql` 将四个初始目录分别设置为系统设置、运营趋势、审计核查和运行监控图标。修改目录名称或层级不会改变已选图标；图标只接受前端注册的名称。
 
+## 服务管理与工具策略
+
+“运行监控 → 服务管理”列出全部五个业务工具：`plan_transit_route`、`plan_map_route`、`list_cities`、`search_transit`、`request_human_input`。可设置启停、优先级、工具描述提示词和规划 Agent 提示词，并查看 Agent 是否已配置相应工具。提示词留空使用内置版本；支持查看内置内容、恢复单项提示词和恢复全部默认配置。Agent 暂时不可连接时仍可保存策略，界面明确提示状态未知。
+
+优先级为 1–999 的不同整数，数字越小越优先；工具按优先级提供给规划 Agent，具体任务仍需使用适用工具。默认路线工具为已启用且在 Agent 实际可用的路线工具中优先级最高者，执行层校正路线工具选择，并按实际执行的工具记录日志与次数。用户明确要求使用腾讯地图或指定 `plan_map_route` 时优先尊重该选择；指定工具禁用或未配置时不擅自替换。信息确认后继续保留原需求中的工具选择。
+
+自动地图兜底开关仅控制 `plan_transit_route` 内部的地图尝试。禁用 `plan_map_route` 同时禁止直接调用和自动地图兜底；关闭自动兜底仍允许直接使用已启用的地图工具。`request_human_input` 为必要工具，不能禁用；`search_transit` 启用时必须同时启用 `list_cities`。工具启停、参数校验、共同规则不受自定义规划提示词替换影响。地图 Key 和环境开关仍在 Agent 服务端配置，不通过页面编辑或返回。
+
+管理接口为 `GET /api/admin/v1/service-management`（`service:manage:read`）和 `PUT /api/admin/v1/service-management`（`service:manage:write`）。写请求提交 `{revision, config}`；版本冲突返回 409，保留本地草稿，重新加载后再修改。默认仅超级管理员拥有这两个权限，可通过角色管理分配。读写操作沿用 CSRF、RBAC 和审计记录。
+
+V6 迁移新增 `agent_tool_policy` 配置表与菜单权限。后端在每次内部聊天请求（含确认后的恢复请求）中读取配置快照；Agent 按该请求绑定工具与提示词，正在执行的请求不变，并发请求之间不共享可变配置。首次部署需更新并重启后端和 Agent、重新构建管理前端；后续在页面保存策略无需重启服务。Agent 内部工具目录接口 `GET /internal/v1/tools` 使用现有内部 Bearer 凭据，不触发模型或地图请求。
+
 ## 个人小程序作为 H5 扫码登录跳板
 
 无需微信开放平台网站应用；使用本项目小程序的 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 调用微信接口生成真正的小程序码。发布包中必须包含 **`pages/login/confirm`** 页面。默认 `WECHAT_CODE_ENV=release`、`WECHAT_CODE_CHECK_PATH=true`；体验或开发调试可配置为 `trial` / `develop`，并按微信实际发布状态设置检查开关。

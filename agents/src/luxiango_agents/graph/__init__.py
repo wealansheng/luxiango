@@ -19,6 +19,7 @@ from ..stage_agents import StageAgent
 from ..schemas import ChatRequest
 from ..tool_log import ToolLog, publish
 from ..usage import record_tool, token_usage_callback
+from ..tool_policy import ToolPolicy, ROUTE_TOOLS, executing_policy
 from ..human_schema import HumanInputRequest
 from .routing import route_intent, route_key
 from .review import RouteReplyReviewer, feasible_route, safe_route_reply
@@ -29,6 +30,7 @@ logger = logging.getLogger("luxiango.routing")
 
 # 每个线程只保存通用交互与执行状态，不保存固定的城市、起终点或偏好表单。
 class State(TypedDict):
+    tool_policy: dict | None
     messages: Annotated[list[BaseMessage], add_messages]
     tool_calls: int
     next_step: str
@@ -69,7 +71,8 @@ class ChatGraph:
             handoff = {"analysis": state["analysis"], "integration": state["integration"],
                        "verified_route": state["route_result"], "route_notice": state["route_notice"],
                        "remaining_tool_calls": settings.max_tool_calls - state["tool_calls"]}
-            result = await self.agents[name].ainvoke(messages, handoff, state["stage_feedback"].get(name, []))
+            policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
+            result = await self.agents[name].ainvoke(messages, handoff, state["stage_feedback"].get(name, []), policy)
             return result, {"active_agent": name, "stage_steps": {**state["stage_steps"], name: steps + 1},
                             "route_requested": state["route_requested"] or isinstance(latest, str) and route_intent(latest)}
 
@@ -106,6 +109,9 @@ class ChatGraph:
 
         async def gate(state: State):
             calls = state["messages"][-1].tool_calls
+            policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
+            if policy and any(not policy.enabled(call["name"]) for call in calls):
+                raise ChatError("TOOL_DISABLED", "所需查询工具已被停用，请调整需求或联系管理员。")
             asks = [call for call in calls if call["name"] == "request_human_input"]
             if asks:
                 try:
@@ -170,6 +176,7 @@ class ChatGraph:
             route_requested, route_result = state["route_requested"], state["route_result"]
             route_notice = state["route_notice"]
             map_attempts = list(state["map_attempts"])
+            policy = ToolPolicy.model_validate(state["tool_policy"]) if state.get("tool_policy") else None
             for call in calls:
                 name = str(call.get("name", "unknown"))
                 if route_finished:
@@ -177,6 +184,16 @@ class ChatGraph:
                     results.append(ToolMessage(content=json.dumps({"status": "skipped", "message": message}, ensure_ascii=False), tool_call_id=call["id"]))
                     publish(ToolLog(name, call.get("args")).event("skipped", result={"status": "skipped", "message": message}))
                     continue
+                if policy and name in ROUTE_TOOLS:
+                    preferred = policy.route_tool(tool_map, state["messages"])
+                    if preferred is None:
+                        value = {"status": "unavailable", "message": "指定的路线工具未启用或尚未配置，无法按该方式规划。"}
+                        publish(ToolLog(name, call.get("args")).event("skipped", result=value))
+                        results.append(ToolMessage(tool_call_id=call["id"], content=json.dumps(value, ensure_ascii=False)))
+                        route_requested, route_notice, route_finished = True, value["message"], True
+                        route_result = None
+                        continue
+                    name = preferred
                 selected = tool_map.get(name)
                 if selected is None:
                     message = "无法执行该查询，请换一种描述。"
@@ -202,7 +219,11 @@ class ChatGraph:
                         publish(log.event("error", result={"status": "unavailable", "message": message}, error_code="TOOL_LIMIT"))
                         raise ChatError("TOOL_LIMIT", message)
                     count += 1
-                    value = await selected.ainvoke(args)
+                    policy_token = executing_policy.set(policy.for_execution(state["messages"]) if policy else None)
+                    try:
+                        value = await selected.ainvoke(args)
+                    finally:
+                        executing_policy.reset(policy_token)
                 except ValidationError as exc:
                     # 这里只返回工具参数问题；是否转成人机交互及追问内容仍由 Agent 决定。
                     value = {"status": "invalid_arguments", "fields": [".".join(map(str, error["loc"])) for error in exc.errors()],
@@ -355,7 +376,9 @@ class ChatGraph:
                 yield "已取消本次信息确认。你可以继续描述需求。"
                 return
             # 恢复时通过 Command 传回补充信息，不把客户端历史再次加入原图线程。
-            input_value = Command(resume={"values": values} if values is not None else request.message) if request.resume_token else {
+            policy = request.tool_policy.model_dump() if request.tool_policy else None
+            input_value = Command(update={"tool_policy": policy}, resume={"values": values} if values is not None else request.message) if request.resume_token else {
+                "tool_policy": policy,
                 "messages": messages, "tool_calls": 0, "next_step": "analyze",
                 "pending_input": None, "unanswered_calls": [],
                 "analysis": {}, "integration": {}, "active_agent": "analyze", "stage_steps": {}, "stage_feedback": {},

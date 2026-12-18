@@ -132,9 +132,11 @@ const cards = computed(() => [
     note: `${summary.value.reported_requests || 0} 条请求已回传用量`,
   },
   {
-    label: '腾讯地图 API 调用',
+    label: '腾讯地图 API 调用次数',
     value: summary.value.tencent_api_calls,
-    note: `${summary.value.calls_reported_requests || 0} 条请求已回传调用统计`,
+    note: summary.value.tool_counts == null
+      ? '腾讯地图工具调用次数：未报告'
+      : `腾讯地图工具调用次数：${number(summary.value.tool_counts.plan_map_route ?? 0)} 次`,
   },
   { label: '注册用户', value: summary.value.users, note: `期间新增 ${summary.value.new_users || 0} 人` },
   { label: '新增会话', value: summary.value.conversations, note: '所选日期内创建的会话' },

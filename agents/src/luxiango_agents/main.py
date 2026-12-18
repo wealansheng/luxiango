@@ -21,6 +21,7 @@ from .providers.tencent import TencentMapProvider
 from .graph.review import RouteReplyReviewer
 from .schemas import ChatRequest
 from .tools import create_tools
+from .prompts import PLANNING_PROMPT
 from .tool_log import current_tool_log_sink
 from .usage import UsageMiddleware
 from .usage_reporter import RedisUsageReporter
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
                     timeout=settings.tencent_map_timeout_seconds))
                 map_provider = TencentMapProvider(map_client, settings.tencent_map_key.get_secret_value())
             app.state.tencent_map = map_provider
+            app.state.tool_catalog = create_tools(ChelaileProvider(client), map_provider or object(), settings.tencent_map_budget_seconds)
             app.state.graph = graph
             if graph is None and settings.ready:
                 model = create_model(settings)
@@ -103,6 +105,16 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
     @app.get("/health/live")
     async def live():
         return {"status": "ok"}
+
+    @app.get("/internal/v1/tools")
+    async def tool_catalog(request: Request):
+        secret = settings.agent_api_token.get_secret_value()
+        if not secret or not hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {secret}".encode()):
+            return failure(401, "UNAUTHORIZED", "内部凭据无效。")
+        return {"planning_prompt": PLANNING_PROMPT, "tools": [
+            {"name": tool.name, "description": tool.description,
+             "available": tool.name != "plan_map_route" or getattr(app.state, "tencent_map", None) is not None}
+            for tool in app.state.tool_catalog]}
 
     @app.get("/health/ready")
     async def ready():
@@ -136,10 +148,20 @@ def create_app(settings: Settings | None = None, graph=None, reporter=None) -> F
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > settings.max_body_bytes:
+            # The authenticated backend adds up to 28k prompt characters, outside the public message budget.
+            if len(body) > settings.max_body_bytes + 131072:
                 return failure(413, "PAYLOAD_TOO_LARGE", "请求内容过大。")
         try:
+            if len(body) > settings.max_body_bytes:
+                try:
+                    raw = json.loads(body)
+                except (ValueError, UnicodeDecodeError):
+                    return failure(413, "PAYLOAD_TOO_LARGE", "请求内容过大。")
+                if not isinstance(raw, dict) or not isinstance(raw.get("tool_policy"), dict) or not raw["tool_policy"]:
+                    return failure(413, "PAYLOAD_TOO_LARGE", "请求内容过大。")
             payload = ChatRequest.model_validate_json(body)
+            if payload.tool_policy and len(json.dumps(payload.model_dump(exclude={"tool_policy"}), ensure_ascii=False).encode()) > settings.max_body_bytes:
+                return failure(413, "PAYLOAD_TOO_LARGE", "请求内容过大。")
             payload.check_budget(settings)
         except ValidationError:
             return failure(400, "INVALID_REQUEST", "消息格式无效，仅支持用户和助手的文本消息。")

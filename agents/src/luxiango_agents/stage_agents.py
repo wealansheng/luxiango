@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, ConfigDict, Field
 
 from .prompts import AGENT_PROMPTS, COMMON_PROMPT
+from .tool_policy import ToolPolicy
 
 
 class AnalysisResult(BaseModel):
@@ -56,9 +57,27 @@ class StageAgent:
             allowed.append({"name": tool_name, "description": f"提交{name}阶段的结构化交接结果。",
                             "parameters": schema.model_json_schema()})
         self.tool_names = {item["name"] if isinstance(item, dict) else item.name for item in allowed}
+        self.base_model = model
+        self.tools = allowed
         self.model = model.bind_tools(allowed) if allowed else model
 
-    async def ainvoke(self, messages, handoff: dict, feedback=()):
+    async def ainvoke(self, messages, handoff: dict, feedback=(), policy: ToolPolicy | None = None):
         # 每次仅注入当前角色职责，避免规划/整合规则残留成后续角色的系统提示。
-        prompt = SystemMessage(content=COMMON_PROMPT + "\n\n" + AGENT_PROMPTS[self.name])
-        return await self.model.ainvoke([prompt, *messages, *data_messages("agent_handoff", handoff), *feedback])
+        role_prompt = policy.planning_prompt if policy and self.name == "plan" and policy.planning_prompt.strip() else AGENT_PROMPTS[self.name]
+        model = self.model
+        instructions = ""
+        if policy:
+            tools = []
+            for tool in self.tools:
+                if isinstance(tool, dict):
+                    tools.append(tool)  # Internal structured handoffs cannot be disabled.
+                    continue
+                setting = policy.setting(tool.name)
+                if setting and setting.enabled:
+                    tools.append(tool.model_copy(update={"description": setting.prompt or tool.description}))
+            tools.sort(key=lambda tool: policy.setting(tool.name).priority if not isinstance(tool, dict) else 1000)
+            model = self.base_model.bind_tools(tools) if tools else self.base_model
+            if self.name == "plan":
+                instructions = policy.instructions({tool.name for tool in tools if not isinstance(tool, dict)})
+        prompt = SystemMessage(content=COMMON_PROMPT + "\n\n" + role_prompt + instructions)
+        return await model.ainvoke([prompt, *messages, *data_messages("agent_handoff", handoff), *feedback])
