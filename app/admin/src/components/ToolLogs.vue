@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { toolNames } from '../usage-view';
+import { toolNames } from '../constants/usage';
 
 // logs 来自会话轮次 artifacts.tool_logs，由后端按白名单字段写入。
 const props = defineProps<{ logs?: Record<string, any>[] }>();

@@ -1,5 +1,4 @@
-export type PermissionRow = Record<string, any> & { id: string; parent_id?: string };
-export type PermissionRowNode = PermissionRow & { children: PermissionRowNode[] };
+import type { PermissionRow, PermissionRowNode } from '../types/menu';
 
 export function permissionPath(rows: PermissionRow[], row: PermissionRow): string {
   const index = new Map(rows.map(item => [item.id, item])), names: string[] = [], visited = new Set<string>();

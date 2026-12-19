@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { callDetails } from '../usage-view';
+import { callDetails } from '../utils/usage';
 const props = defineProps<{ stats: Record<string, unknown> }>();
 const rows = computed(() => callDetails(props.stats));
 </script>

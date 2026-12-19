@@ -1,21 +1,12 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router';
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import type { MenuInstance } from 'element-plus';
 import { useAuth } from './store';
 import { Expand, Fold, SwitchButton } from '@element-plus/icons-vue';
 import SidebarMenu from './components/SidebarMenu.vue';
-import { menuTrail } from './access';
+import { useSidebar } from './composables/useSidebar';
 const auth = useAuth(), route = useRoute(), router = useRouter();
-const menu = ref<MenuInstance>(), collapsed = ref(false);
-const trail = computed(() => menuTrail(auth.menuTree, route.path));
-const openDirectories = computed(() => trail.value.filter(item => item.kind === 'directory').map(item => 'directory:' + item.id));
-watch([openDirectories, collapsed], async () => { await nextTick(); if (!collapsed.value) openDirectories.value.forEach(id => menu.value?.open(id)); }, { immediate: true });
-const narrow = window.matchMedia('(max-width: 760px)');
-function resize() { collapsed.value = narrow.matches; }
-onMounted(() => { resize(); narrow.addEventListener('change', resize); });
-onUnmounted(() => narrow.removeEventListener('change', resize));
+const { menu, collapsed, trail, openDirectories } = useSidebar();
 async function logout() { try { await auth.logout(); await router.replace('/login'); } catch (error) { ElMessage.error((error as Error).message); } }
 </script>
 <template>

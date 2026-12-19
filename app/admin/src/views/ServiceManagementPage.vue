@@ -4,7 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAuth } from '../store';
-import { display } from '../system';
+import { display } from '../utils/format';
 
 interface Tool { name: string; enabled: boolean; priority: number; prompt: string }
 interface Policy { tools: Tool[]; planning_prompt: string; map_fallback_enabled: boolean }

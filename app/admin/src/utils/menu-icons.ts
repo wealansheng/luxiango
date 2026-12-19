@@ -1,5 +1,5 @@
 import { Folder, Setting, TrendCharts, DocumentChecked, Monitor, Grid, User, ChatDotRound, DataAnalysis, Document, Menu as MenuIcon, Lock } from '@element-plus/icons-vue';
-import type { Menu } from './api';
+import type { Menu } from '../types/auth';
 
 export const menuIcons = { Folder, Setting, TrendCharts, DocumentChecked, Monitor, Grid, User, ChatDotRound, DataAnalysis, Document, Menu: MenuIcon, Lock };
 export const iconOptions = [

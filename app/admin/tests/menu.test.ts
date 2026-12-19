@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { menuTreeFor, menusFor, menuTrail } from '../src/access';
-import { parentOptions, permissionTreeRows } from '../src/menu-management';
-import type { Menu, User } from '../src/api';
+import { menuTreeFor, menusFor, menuTrail } from '../src/utils/access';
+import { parentOptions, permissionTreeRows } from '../src/utils/menu-management';
+import type { Menu, User } from '../src/types/auth';
 
 const directory = (id: string, name: string, parent_id = '', sort_order = 0): Menu => ({ id, name, parent_id, sort_order, kind: 'directory', route: '', component: '' });
 const logs: Menu = { id: 'audit:read', name: '登录与操作日志', parent_id: 'custom:nested', sort_order: 2, route: '/logs', component: 'Logs', kind: 'menu' };

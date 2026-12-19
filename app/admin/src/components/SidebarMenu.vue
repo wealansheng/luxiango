@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MenuNode } from '../access';
-import { menuIcon } from '../menu-icons';
+import type { MenuNode } from '../utils/access';
+import { menuIcon } from '../utils/menu-icons';
 defineProps<{ items: MenuNode[] }>();
 </script>
 

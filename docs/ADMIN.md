@@ -2,6 +2,29 @@
 
 管理后台位于 `app/admin`，中文界面使用 Vue 3、TypeScript、Element Plus、Vue Router 和 Pinia。管理接口与普通用户接口共用现有 Java 后端；生产数据存入 MySQL，登录态等短期数据使用 Redis。
 
+## 前端目录
+
+`app/admin/src` 按职责分包，根目录只保留 `App.vue` 和 `main.ts`：
+
+```text
+src/
+├── api/          # 请求封装、CSRF 与接口错误处理
+├── components/   # 公共界面组件
+├── composables/  # Vue 组合式逻辑，如侧边栏状态与生命周期
+├── config/       # 系统管理页面、表格与表单配置
+├── constants/    # 工具名称、服务状态等常量
+├── router/       # 路由实例、路由表与访问守卫
+├── store/        # Pinia 实例与状态模块
+├── styles/       # 全局样式
+├── types/        # 用户、菜单、分页与表单等类型
+├── utils/        # 权限、菜单树、格式化、校验等工具函数
+├── views/        # 路由页面
+├── App.vue
+└── main.ts
+```
+
+请求统一通过 `api` 模块；共享类型放入 `types`，纯函数放入 `utils`，依赖 Vue 响应式状态或生命周期的逻辑放入 `composables`。Pinia 由 `store/index.ts` 创建，应用入口与路由守卫使用同一实例。
+
 ## 本地启动
 
 已有本地 MySQL、Redis 时直接复用服务。在 Navicat 或 MySQL 客户端执行：

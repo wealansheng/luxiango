@@ -5,10 +5,10 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search, Refresh } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAuth } from '../store';
-import { display } from '../system';
+import { display } from '../utils/format';
 import UsageDetails from '../components/UsageDetails.vue';
 import ToolLogs from '../components/ToolLogs.vue';
-import { serviceStatusLabels, tencentEndpoints } from '../usage-view';
+import { serviceStatusLabels, tencentEndpoints } from '../constants/usage';
 
 // 运营监控页按路由资源复用：系统概览、会话记录、用量统计、请求记录、日志、在线会话和服务状态。
 const props = defineProps<{ resource: string }>();
