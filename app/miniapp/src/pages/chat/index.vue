@@ -10,11 +10,23 @@ import { cardFor } from '../../api/human';
 import { account, prepareLogin, requireAccount, restoreAccount } from '../../api/account';
 import { createConversation, getConversation } from '../../api/conversations';
 import { currentLocation } from '../../platform/location';
+import { wechatTopInset } from '../../platform/navigation';
 import type { RequestLocation } from '../../types/chat';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
 const bottom = ref('');
+const topInsetStyle = ref<Record<string, string>>({});
+function updateTopInset() {
+  // #ifdef MP-WEIXIN
+  let windowInfo = {};
+  try { windowInfo = typeof uni.getWindowInfo === 'function' ? uni.getWindowInfo() : uni.getSystemInfoSync(); }
+  catch { /* Use the default native navigation height. */ }
+  let menu;
+  try { menu = uni.getMenuButtonBoundingClientRect(); } catch { /* Some clients cannot report menu bounds. */ }
+  topInsetStyle.value = { '--chat-top-inset': `${wechatTopInset(windowInfo, menu)}px` };
+  // #endif
+}
 const preparing = ref(true), pageError = ref('');
 const locating = ref(false), manualPlace = ref(false), locationHint = ref('');
 const nearbyCity = ref(''), nearbyPlace = ref('');
@@ -59,6 +71,7 @@ function newChat() { clearLocation(); manualPlace.value = false; session.reset()
 function history() { uni.navigateTo({ url: '/pages/history/index' }); }
 function myAccount() { uni.navigateTo({ url: '/pages/account/index' }); }
 onLoad(async options => {
+  updateTopInset();
   try {
     await prepareLogin(); await restoreAccount();
     if (!requireAccount()) return;
@@ -68,6 +81,7 @@ onLoad(async options => {
   finally { preparing.value = false; }
 });
 onShow(async () => {
+  updateTopInset();
   if (!initialized) return;
   try { await restoreAccount(); if (session.conversationId && !session.busy) session.restore(await getConversation(session.conversationId)); }
   catch (error) { pageError.value = (error as Error).message; }
@@ -82,7 +96,7 @@ onUnload(() => { clearLocation(); session.dispose(); });
 </script>
 
 <template>
-  <view class="chat-page">
+  <view class="chat-page" :style="topInsetStyle">
     <view class="topbar">
       <view class="brand">
         <image class="brand-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" />
@@ -114,7 +128,9 @@ onUnload(() => { clearLocation(); session.dispose(); });
             <view class="assistant-label"><image class="assistant-mark" src="/static/luxiango-icon.png" mode="aspectFit" aria-hidden="true" /> 路享 Go</view>
             <MarkdownContent v-if="turn.assistant" :content="turn.assistant" />
             <view v-if="turn.status === 'streaming'" class="replying" role="status"><view class="typing-dot" /><text>{{ turn.stage || (turn.assistant ? '正在回复' : '正在想一想') }}</text></view>
-            <RouteCard v-for="(route, leg) in turn.routes" :key="leg" :route="route" :leg="turn.routes.length > 1 ? leg + 1 : undefined" />
+            <template v-if="turn.status === 'complete'">
+              <RouteCard v-for="(route, leg) in turn.routes" :key="leg" :route="route" :leg="turn.routes.length > 1 ? leg + 1 : undefined" />
+            </template>
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>
               <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy" @tap="session.retry(turn.id)">重新发送 ↗</button>
@@ -162,8 +178,8 @@ onUnload(() => { clearLocation(); session.dispose(); });
 .new-chat, .suggestion, .retry, .send, .reset-mini { margin: 0; }
 .new-chat::after, .suggestion::after, .retry::after, .send::after, .reset-mini::after { border: none; }
 .reset-mini { background: transparent; color: var(--muted); font-size: 12px; line-height: 44px; padding: 0 4px; }
-.chat-page { height: 100vh; height: 100dvh; max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; padding-top: var(--status-bar-height, 0px); }
-.topbar { flex-shrink: 0; min-height: 88px; display: flex; align-items: center; justify-content: space-between; padding: 20px 32px; border-bottom: 1px solid var(--border); }
+.chat-page { height: 100vh; height: 100dvh; max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; padding-top: var(--chat-top-inset, max(var(--status-bar-height, 0px), env(safe-area-inset-top, 0px))); }
+.topbar { flex-shrink: 0; min-height: 88px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 20px 32px; border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand-mark { display: block; flex-shrink: 0; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; }
 .brand-name { display: block; font-size: 19px; font-weight: 700; letter-spacing: .5px; }

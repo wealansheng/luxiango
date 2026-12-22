@@ -1,6 +1,7 @@
 package com.luxiango.service.impl;
 
 import com.luxiango.common.ApiException;
+import com.luxiango.chat.RouteEventContracts;
 import com.luxiango.config.ChatProperties;
 import com.luxiango.mapper.Db;
 import com.luxiango.dto.AgentChatDTO;
@@ -16,6 +17,7 @@ import com.luxiango.vo.PageVO;
 import com.luxiango.vo.SuccessVO;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -36,13 +38,15 @@ public class ConversationServiceImpl implements ConversationService {
     private final Sessions sessions;
     private final ChatProperties limits;
     private final Access access;
+    private final ObjectMapper json;
 
     public ConversationServiceImpl(ConversationMapper mapper, Sessions sessions,
-                                   ChatProperties limits, Access access) {
+                                   ChatProperties limits, Access access, ObjectMapper json) {
         this.mapper = mapper;
         this.sessions = sessions;
         this.limits = limits;
         this.access = access;
+        this.json = json;
     }
 
     @Override
@@ -80,6 +84,9 @@ public class ConversationServiceImpl implements ConversationService {
         var turns = mapper.turns(id);
         for (var turn : turns) {
             var artifacts = mapper.object(String.valueOf(turn.get("artifacts")));
+            if (Set.of("complete", "waiting_input").contains(String.valueOf(turn.get("status")))) {
+                RouteEventContracts.restoreLegacyRoutes(artifacts, json);
+            }
             // 工具调用日志只在管理后台按权限展示，不通过普通用户会话接口暴露。
             if (!admin) {
                 artifacts.remove("tool_logs");

@@ -78,7 +78,9 @@ npm run dev:h5
 
 ## PM2 与 Nginx
 
-部署前准备各工程的依赖、后端 JAR、模型服务配置及 HTTPS 证书。将 `deploy/.env.example` 的值存放在发布目录外的配置文件，例如 `/etc/luxiango/runtime.env`；替换内部凭据和模型密钥。
+从零部署请按 [部署指南](DEPLOYMENT.md) 执行：直接连接已有 MySQL / Redis，无需 Docker；H5 使用 80，管理端使用 8864，后端使用 8080，Agent 使用 8000。
+
+部署前准备各工程的依赖、后端 JAR 和模型服务配置。将 `deploy/.env.example` 的值存放在发布目录外的配置文件，例如 `/etc/luxiango/runtime.env`；替换内部凭据和模型密钥。配置文件通过 Bash 加载，数据库 URL 等特殊字符值必须正确引用。当前 HTTP 示例使用 `COOKIE_SECURE=false`；两个前端改为 HTTPS 后设为 `true`。
 
 ```bash
 set -a
@@ -90,7 +92,7 @@ pm2 save
 
 PM2 配置不会自动加载 `.env`。必要时设置 `PYTHON_BIN`、`JAVA_BIN` 为实际解释器绝对路径，确保它们在部署用户下可执行。PM2 会转交 `deploy/.env.example` 中列出的 Agent/后端配置和运行限制变量（如 `MAX_BODY_BYTES`、`MAX_CONTEXT_CHARS`、`MAX_CONCURRENT_REQUESTS`、`REQUEST_TIMEOUT`、`REQUEST_TIMEOUT_SECONDS` 等）；修改后使用 `pm2 restart deploy/ecosystem.config.cjs --update-env` 重新加载环境，开机启动按服务器的 PM2 配置完成。
 
-`deploy/nginx/luxiango.conf` 是待填域名和证书路径的示例，公开聊天、认证与管理端 API，并托管管理端静态资源。后端、Agent 和车来了监听内网或本机，流式路径关闭缓冲和压缩，代理等待时间覆盖服务端执行时长；客户端断线后各层释放连接，不保存后台任务。将小程序请求地址指向 Nginx 的 HTTPS 域名。
+`deploy/nginx/luxiango.conf` 是待填域名或 IP 的 HTTP 示例，分别在 80 托管 H5、8864 托管管理端；两个站点均包含 `/etc/nginx/snippets/luxiango-api.conf`，该文件由 `deploy/nginx/luxiango-api.conf` 安装。后端和 Agent 监听本机，交通能力内置在 Agent 中；流式路径关闭缓冲和压缩，代理等待时间覆盖服务端执行时长。客户端断线后各层释放连接，不保存后台任务。微信真机与 H5 定位需另行配置 HTTPS，再将小程序请求地址指向可访问的 HTTPS 域名。
 
 ## 当前验证与限制
 

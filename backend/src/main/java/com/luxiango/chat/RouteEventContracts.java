@@ -1,6 +1,7 @@
 package com.luxiango.chat;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -8,6 +9,74 @@ import java.util.Set;
 
 /** 路线卡片只公开经核验的 GCJ-02 起终点与摘要，链接由前端固定模板生成。 */
 public final class RouteEventContracts {
+    /** Older gateways saved only the last card. Recover a connected itinerary from complete tool logs. */
+    public static void restoreLegacyRoutes(Map<String, Object> artifacts, ObjectMapper json) {
+        if (artifacts.containsKey("routes") || !(artifacts.get("route") instanceof Map<?, ?>)
+                || !(artifacts.get("tool_logs") instanceof java.util.List<?> logs)) return;
+        Map<String, Object> latest;
+        try { latest = route(json.valueToTree(artifacts.get("route"))); }
+        catch (RuntimeException invalid) { return; }
+
+        var candidates = new LinkedHashMap<String, Object>();
+        for (Object item : logs) {
+            if (!(item instanceof Map<?, ?> log) || !("plan_transit_route".equals(log.get("name")) || "plan_map_route".equals(log.get("name")))
+                    || !"ok".equals(log.get("status")) || !(log.get("result") instanceof String result)) continue;
+            try {
+                var value = json.readTree(result);
+                if (!"ok".equals(value.path("status").asString()) || !value.path("plans").isArray()
+                        || value.path("plans").isEmpty()) continue;
+                var plan = value.path("plans").get(0);
+                require(plan.path("segments").isArray());
+                var lines = new ArrayList<String>();
+                for (var segment : plan.path("segments")) {
+                    String type = segment.path("type").asString();
+                    require(Set.of("walking", "bus", "metro").contains(type));
+                    if (!"walking".equals(type)) lines.add(segment.path("name").asString());
+                }
+                var card = new LinkedHashMap<String, Object>();
+                card.put("origin", providerPoint(value.path("origin")));
+                card.put("destination", providerPoint(value.path("destination")));
+                card.put("preference", value.get("preference"));
+                for (String field : java.util.List.of("duration_seconds", "walking_distance_meters", "transfers")) {
+                    card.put(field, plan.get(field));
+                }
+                card.put("lines", lines);
+                remember(candidates, route(json.valueToTree(card)));
+            } catch (RuntimeException invalid) {
+                // Truncated logs and incomplete provider results cannot supply map coordinates.
+            }
+        }
+        if (!(candidates.get("routes") instanceof java.util.List<?> routes)) return;
+        int latestIndex = -1;
+        for (int i = 0; i < routes.size(); i++) {
+            var candidate = (Map<?, ?>) routes.get(i);
+            if (latest.get("origin").equals(candidate.get("origin"))
+                    && latest.get("destination").equals(candidate.get("destination"))) latestIndex = i;
+        }
+        var recovered = new ArrayList<Map<String, Object>>();
+        recovered.add(latest);
+        Object origin = latest.get("origin");
+        // Only retain earlier connected legs; unrelated searches must not become itinerary cards.
+        for (int i = latestIndex - 1; i >= 0; i--) {
+            @SuppressWarnings("unchecked") var candidate = (Map<String, Object>) routes.get(i);
+            if (candidate.get("destination").equals(origin)) {
+                recovered.addFirst(candidate);
+                origin = candidate.get("origin");
+            }
+        }
+        if (recovered.size() > 1) artifacts.put("routes", recovered);
+    }
+
+    private static Map<String, Object> providerPoint(JsonNode point) {
+        require("gcj02".equals(point.path("coordinate_system").asString()));
+        var output = new LinkedHashMap<String, Object>();
+        output.put("name", point.get("name"));
+        output.put("address", point.has("address") ? point.get("address") : "");
+        output.put("latitude", point.get("lat"));
+        output.put("longitude", point.get("lng"));
+        return output;
+    }
+
     /** Preserve every leg, replacing a repeated update for the same verified endpoints. */
     @SuppressWarnings("unchecked")
     public static void remember(Map<String,Object> artifacts, Map<String,?> route) {

@@ -138,6 +138,10 @@ npm --prefix app/miniapp run build:mp-weixin
 
 ## 部署
 
+从零安装环境、连接已有 MySQL / Redis、构建、启动、发布与排障，按 [完整部署指南](docs/DEPLOYMENT.md) 顺序执行，无需 Docker。
+
+当前端口：miniapp 的 H5 网页 `80`、管理后台 `8864`、Java 后端 `8080`、Python Agent `8000`。两个前端的 `/api/` 均由 Nginx 转发到本机后端；后台访问 `http://服务器地址:8864/admin/`。
+
 ### 1. 构建产物
 
 ```powershell
@@ -155,15 +159,11 @@ npm --prefix app/miniapp run build:mp-weixin
 - MySQL：`MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD`
 - Redis：`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DATABASE`、`REDIS_NAMESPACE`
 - 模型：`MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY`
-- 管理员：`ADMIN_BOOTSTRAP_USERNAME`、`ADMIN_BOOTSTRAP_PASSWORD`、`COOKIE_SECURE=true`
+- 管理员：`ADMIN_BOOTSTRAP_USERNAME`、`ADMIN_BOOTSTRAP_PASSWORD`；当前 HTTP 使用 `COOKIE_SECURE=false`，两个前端启用 HTTPS 后改为 `true`
 - 腾讯地图（可选）：`TENCENT_MAP_ENABLED`、`TENCENT_MAP_KEY`
 - 微信登录（可选）：`WECHAT_APP_ID`、`WECHAT_APP_SECRET`
 
-没有本地 MySQL / Redis 时，可使用 `deploy/compose.yml` 启动基础设施：
-
-```bash
-docker compose --env-file deploy/.env -f deploy/compose.yml up -d
-```
+直接填写服务器已有的 MySQL / Redis 连接，提前创建 `luxiango` 数据库并配置应用账号的迁移与读写权限。后端启动时自动执行 Flyway 迁移。发布配置通过 Bash 加载，`MYSQL_URL` 等包含特殊字符的值必须正确加引号。
 
 ### 3. 启动进程
 
@@ -176,7 +176,7 @@ pm2 start deploy/ecosystem.config.cjs
 pm2 save
 ```
 
-PM2 管理后端、Agent 和车来了服务；修改环境变量后执行：
+PM2 管理后端和 Agent，交通能力内置在 Agent 中；修改环境变量后重新加载配置，再执行：
 
 ```bash
 pm2 restart deploy/ecosystem.config.cjs --update-env
@@ -184,19 +184,23 @@ pm2 restart deploy/ecosystem.config.cjs --update-env
 
 ### 4. 配置 Nginx
 
-使用 `deploy/nginx/luxiango.conf` 作为示例，替换域名和证书路径：
+使用 `deploy/nginx/luxiango.conf` 作为示例，替换两个站点的域名或 IP，并将 `deploy/nginx/luxiango-api.conf` 安装到 `/etc/nginx/snippets/luxiango-api.conf`：
 
+- `80` 托管 H5，静态目录为 `/var/www/luxiango/h5/`；
+- `8864` 托管管理端，保留构建路径 `/admin/`；
 - `/api/` 转发到后端；
 - `/api/v1/chat/stream` 关闭响应缓冲和压缩；
 - `/admin/` 托管管理端静态资源，部署目录为 `/var/www/luxiango/admin/`。
 
-生产环境必须使用 HTTPS，并设置 `COOKIE_SECURE=true`；MySQL 和 Redis 不暴露公网。
+当前示例使用 HTTP 供指定端口联调。微信真机与 H5 定位需要 HTTPS；两个前端切换 HTTPS 后设置 `COOKIE_SECURE=true`。MySQL 和 Redis 不暴露公网。
 
 ## 文档
 
+- [从零部署：已有数据库与固定端口](docs/DEPLOYMENT.md)
 - [管理后台与账号](docs/ADMIN.md)
 - [运行与部署](docs/DEVELOPMENT.md)
 - [架构设计](docs/LUXIANGO_ARCHITECTURE.md)
+- [LangGraph 状态图设计](docs/Agents.md)
 - [人机交互](docs/HUMAN_IN_LOOP.md)
 - [腾讯地图接入](docs/TENCENT_MAP.md)
 - [车来了接入记录](docs/CHELAILE_INTEGRATION.md)

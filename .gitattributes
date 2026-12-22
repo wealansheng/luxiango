@@ -1,0 +1,3 @@
+# Deployment configuration is sourced or parsed on Linux.
+deploy/.env.example text eol=lf
+deploy/nginx/*.conf text eol=lf
