@@ -1,6 +1,6 @@
 import { SseParser, Utf8Decoder } from '../api/sse';
 import type { ChatRequest, ChatTransport, StreamCallbacks, StreamHandle } from '../types/chat';
-import { account, authHeaders, clearAccount } from '../api/account';
+import { account, apiBase, authHeaders, clearAccount } from '../api/account';
 
 interface NativeResponse { statusCode: number; header: Record<string, string>; data: ArrayBuffer }
 interface NativeTask {
@@ -123,14 +123,12 @@ function browserStream(url: string, payload: ChatRequest, callbacks: StreamCallb
 }
 
 export const openChatStream: ChatTransport = (payload, callbacks) => {
-  const configured = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  let base = configured || '';
+  const url = `${apiBase()}/api/v1/chat/stream`;
   // #ifdef MP-WEIXIN
-  base = configured || 'http://127.0.0.1:8080';
-  return nativeStream(`${base.replace(/\/+$/, '')}/api/v1/chat/stream`, payload, callbacks);
+  return nativeStream(url, payload, callbacks);
   // #endif
   // #ifdef H5
-  return browserStream(`${base.replace(/\/+$/, '')}/api/v1/chat/stream`, payload, callbacks);
+  return browserStream(url, payload, callbacks);
   // #endif
   throw new Error('当前平台暂不支持聊天。');
 };

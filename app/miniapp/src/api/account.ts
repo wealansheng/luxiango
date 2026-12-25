@@ -10,7 +10,13 @@ export function isMiniapp(): boolean {
   return false;
   // #endif
 }
-export function apiBase() { return ((import.meta.env.VITE_API_BASE_URL as string | undefined) || (isMiniapp() ? 'http://127.0.0.1:8080' : '')).replace(/\/+$/, ''); }
+export function apiBase() {
+  // #ifdef H5
+  // Keep browser development requests on the Vite origin, including auth cookies and SSE.
+  if (import.meta.env.DEV) return '';
+  // #endif
+  return ((import.meta.env.VITE_API_BASE_URL as string | undefined) || (isMiniapp() ? 'http://127.0.0.1:8080' : '')).replace(/\/+$/, '');
+}
 export function authHeaders(): Record<string, string> { if (isMiniapp()) { const token = uni.getStorageSync('lx_user_token'); return { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Client-Type': 'miniapp' }; } return account.csrf ? { 'X-CSRF-Token': account.csrf } : {}; }
 export function acceptAccount(user: Account) { account.user = user; if (user.csrf_token) account.csrf = user.csrf_token; if (isMiniapp() && user.token) uni.setStorageSync('lx_user_token', user.token); }
 export function clearAccount() { account.user = null; if (isMiniapp()) uni.removeStorageSync('lx_user_token'); }

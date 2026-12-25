@@ -7,11 +7,11 @@ import HumanInputCard from '../../components/HumanInputCard.vue';
 import RouteCard from '../../components/RouteCard.vue';
 import MarkdownContent from '../../components/MarkdownContent.vue';
 import { cardFor } from '../../api/human';
-import { account, prepareLogin, requireAccount, restoreAccount } from '../../api/account';
+import { account, ApiError, requireAccount, restoreAccount } from '../../api/account';
 import { createConversation, getConversation } from '../../api/conversations';
 import { currentLocation } from '../../platform/location';
 import { wechatTopInset } from '../../platform/navigation';
-import type { RequestLocation } from '../../types/chat';
+import type { HumanValues, RequestLocation } from '../../types/chat';
 
 const session = reactive(new ChatSession(openChatStream));
 const draft = ref('');
@@ -37,29 +37,57 @@ const waitingLabel = computed(() => session.showHumanInput && session.humanInput
   .filter(field => !field.visible_when).map(field => field.label).join('、') : '');
 const suggestions = ['查询上海 71 路公交', '人民广场有哪些站点？', '支持查询哪些城市？'];
 
-async function send(text = draft.value, location?: RequestLocation) {
-  if (preparing.value || session.busy || locating.value && !location || !text.trim() || !requireAccount()) return;
+async function withChatAccount(action: () => void | Promise<void>) {
+  if (preparing.value || session.busy) return;
   preparing.value = true; pageError.value = '';
   try {
-    if (!session.conversationId) session.conversationId = (await createConversation()).id;
-    if (session.send(text, location)) draft.value = '';
+    const previousAccountId = account.user?.id;
+    try {
+      await restoreAccount(false);
+      if (previousAccountId && account.user?.id !== previousAccountId) session.reset();
+    }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        session.reset();
+        uni.navigateTo({ url: '/pages/login/index?return_to=chat' });
+        return;
+      }
+      throw error;
+    }
+    if (requireAccount()) await action();
   } catch (error) { pageError.value = (error as Error).message; }
   finally { preparing.value = false; }
 }
+async function sendAuthenticated(text: string, location?: RequestLocation) {
+  if (!session.conversationId) session.conversationId = (await createConversation()).id;
+  if (session.send(text, location)) draft.value = '';
+}
+async function send(text = draft.value, location?: RequestLocation) {
+  if (preparing.value || session.busy || locating.value && !location || !text.trim()) return;
+  draft.value = text;
+  await withChatAccount(() => sendAuthenticated(text, location));
+}
+async function retry(id: number) { await withChatAccount(() => { session.retry(id); }); }
+async function submitHuman(values: HumanValues, custom: Record<string, string> = {}) {
+  await withChatAccount(() => { session.submitHuman(values, custom); });
+}
+async function cancelHuman() { await withChatAccount(() => { session.cancelHuman(); }); }
 async function locateNearby() {
-  if (preparing.value || session.busy || locating.value || !requireAccount()) return;
-  const generation = ++locationGeneration;
-  locating.value = true; locationHint.value = '';
-  try {
-    const location = await currentLocation();
-    if (generation !== locationGeneration) return;
-    manualPlace.value = false;
-    await send('查询我附近的站点', location);
-  } catch (error) {
-    if (generation !== locationGeneration) return;
-    locationHint.value = (error as Error).message;
-    manualPlace.value = true;
-  } finally { if (generation === locationGeneration) locating.value = false; }
+  if (preparing.value || session.busy || locating.value) return;
+  await withChatAccount(async () => {
+    const generation = ++locationGeneration;
+    locating.value = true; locationHint.value = '';
+    try {
+      const location = await currentLocation();
+      if (generation !== locationGeneration) return;
+      manualPlace.value = false;
+      await sendAuthenticated('查询我附近的站点', location);
+    } catch (error) {
+      if (generation !== locationGeneration) return;
+      locationHint.value = (error as Error).message;
+      manualPlace.value = true;
+    } finally { if (generation === locationGeneration) locating.value = false; }
+  });
 }
 async function queryPlace() {
   if (!nearbyCity.value.trim() || !nearbyPlace.value.trim()) return;
@@ -70,21 +98,26 @@ function clearLocation() { locationGeneration++; locating.value = false; locatio
 function newChat() { clearLocation(); manualPlace.value = false; session.reset(); draft.value = ''; }
 function history() { uni.navigateTo({ url: '/pages/history/index' }); }
 function myAccount() { uni.navigateTo({ url: '/pages/account/index' }); }
+async function restoreSavedConversation(id: string, loadAccount = false) {
+  try {
+    if (loadAccount) await restoreAccount(false);
+    const detail = await getConversation(id, false);
+    if (!session.busy && (!initialized || session.conversationId === id)) session.restore(detail);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) { session.reset(); return; }
+    pageError.value = (error as Error).message;
+  }
+}
 onLoad(async options => {
   updateTopInset();
   try {
-    await prepareLogin(); await restoreAccount();
-    if (!requireAccount()) return;
-    if (options?.conversation_id) session.restore(await getConversation(String(options.conversation_id)));
-    initialized = true;
-  } catch (error) { pageError.value = (error as Error).message; }
-  finally { preparing.value = false; }
+    if (options?.conversation_id) await restoreSavedConversation(String(options.conversation_id), true);
+  } finally { initialized = true; preparing.value = false; }
 });
 onShow(async () => {
   updateTopInset();
-  if (!initialized) return;
-  try { await restoreAccount(); if (session.conversationId && !session.busy) session.restore(await getConversation(session.conversationId)); }
-  catch (error) { pageError.value = (error as Error).message; }
+  if (!initialized || preparing.value || session.busy || !session.conversationId) return;
+  await restoreSavedConversation(session.conversationId);
 });
 watch(() => [session.turns.map(turn => `${turn.assistant}${turn.status}${turn.stage}${turn.routes.length}`).join(''), session.humanInput?.resume_token], async () => {
   bottom.value = '';
@@ -133,7 +166,7 @@ onUnload(() => { clearLocation(); session.dispose(); });
             </template>
             <view v-if="turn.status === 'failed'" class="failure" role="alert">
               <text>{{ turn.error }}</text>
-              <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy" @tap="session.retry(turn.id)">重新发送 ↗</button>
+              <button v-if="index === session.turns.length - 1" class="retry" :disabled="session.busy || preparing" @tap="retry(turn.id)">重新发送 ↗</button>
             </view>
           </view>
         </view>
@@ -152,7 +185,7 @@ onUnload(() => { clearLocation(); session.dispose(); });
         <input v-model="nearbyPlace" aria-label="查询地点" placeholder="地点，如人民广场" :maxlength="100" :disabled="session.busy" />
         <button :disabled="session.busy || preparing || !nearbyCity.trim() || !nearbyPlace.trim()" @tap="queryPlace">查询该地点附近</button>
       </view>
-      <HumanInputCard v-if="session.humanInput" v-show="session.showHumanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy" :error="session.humanError" @submit="session.submitHuman($event.values, $event.custom_values)" @cancel="session.cancelHuman()" />
+      <HumanInputCard v-if="session.humanInput" v-show="session.showHumanInput" :key="session.humanInput.resume_token" :request="session.humanInput" :busy="session.busy || preparing" :error="session.humanError" @submit="submitHuman($event.values, $event.custom_values)" @cancel="cancelHuman" />
       <view class="composer-label">
         <text>{{ waitingLabel ? `请补充${waitingLabel}` : '聊聊你的出行' }}</text><text v-if="session.busy" class="composer-status">回复中…</text>
         <!-- #ifdef MP-WEIXIN -->

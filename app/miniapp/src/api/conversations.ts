@@ -5,6 +5,6 @@ export interface SavedTurn { id: string; client_message_id: string; user_text: s
 export interface ConversationDetail { conversation: Conversation; turns: SavedTurn[]; pending_input: HumanRequest | Record<string, never> }
 export function listConversations(page = 1, q = '') { return request<{ items: Conversation[]; total: number }>(`/conversations?page=${page}&size=20&q=${encodeURIComponent(q)}`); }
 export function createConversation() { return request<{ id: string }>('/conversations', 'POST', { title: '新对话' }); }
-export function getConversation(id: string) { return request<ConversationDetail>('/conversations/' + encodeURIComponent(id)); }
+export function getConversation(id: string, redirect = true) { return request<ConversationDetail>('/conversations/' + encodeURIComponent(id), 'GET', undefined, redirect); }
 export function renameConversation(id: string, title: string) { return request('/conversations/' + encodeURIComponent(id), 'PUT', { title }); }
 export function deleteConversation(id: string) { return request('/conversations/' + encodeURIComponent(id), 'DELETE'); }

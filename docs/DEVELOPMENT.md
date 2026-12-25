@@ -48,6 +48,10 @@ Agent 的 `UsageMiddleware` 只统计 `POST /internal/v1/chat/stream`，覆盖�
 
 ## 本地启动与测试
 
+本地 H5 可直接调试线上后端：在 `app/miniapp/.env` 设置 `VITE_API_BASE_URL=https://agent.wealans.top`，然后运行 `npm --prefix app/miniapp run dev:h5` 并打开 `http://localhost:5173/`。H5 开发时账号接口和聊天流都使用相对 `/api/`；Vite 默认代理到 `VITE_API_BASE_URL`，可用 `MINIAPP_API_PROXY_TARGET` 单独覆盖，均留空则代理到本机 8080。微信小程序和 H5 生产包继续按 `VITE_API_BASE_URL` 访问后端。
+
+线上会话使用 Secure、SameSite=Strict Cookie，本地调试需通过 localhost 同源代理保持 Cookie 与 CSRF 链路；不要从本地 H5 直接跨域请求线上登录接口。代理仍校验线上 HTTPS 证书，线上 `COOKIE_SECURE=true` 保持不变。修改环境变量后重启 Vite。
+
 可选地图兜底设置 `TENCENT_MAP_ENABLED=true`、`TENCENT_MAP_KEY`，默认单次八秒、地图分支总计二十秒。密钥只在 Agent 服务端，健康检查显示 `tencent_map` 的启用、配置与最近调用状态且不发起查询。微信使用原生目的地查看与复制路线链接，H5 打开地图 HTTPS 路线页面，不使用服务端 Key 初始化前端 SDK。地图实际请求次数计入 `tencent_api_counts`，完整配置和新 `route` 事件见 [腾讯地图接入](TENCENT_MAP.md)。
 
 Windows 启动入口见 [README](../README.md)。`scripts/dev.ps1` 只对当前进程加载所选服务目录的 `.env`。后端通过 Spring Boot 配置导入读取当前工作目录的 `.env` 和仓库根目录启动时的 `backend/.env`，后者优先；后端文件使用不带引号的 `KEY=value`（Java properties 格式），进程环境变量可覆盖文件配置。直接执行 Node 命令不会自动读取 `.env`；Agent 的 Settings 从其工作目录读取 `.env`，也支持进程环境变量覆盖。修改配置后重启对应进程。
@@ -79,6 +83,8 @@ npm run dev:h5
 ## PM2 与 Nginx
 
 从零部署请按 [部署指南](DEPLOYMENT.md) 执行：直接连接已有 MySQL / Redis，无需 Docker；H5 使用 80，管理端使用 8864，后端使用 8080，Agent 使用 8000。
+
+`agent.wealans.top` 的 HTTPS 配置位于 `deploy/nginx/luxiango-https.conf`；启用后 H5/API 使用 443、80 跳转到 HTTPS、管理端在 8864 使用 TLS。证书签发、Cookie 切换和续期步骤见部署指南第 12 节，启用前需先准备配置中引用的证书文件。
 
 部署前准备各工程的依赖、后端 JAR 和模型服务配置。将 `deploy/.env.example` 的值存放在发布目录外的配置文件，例如 `/etc/luxiango/runtime.env`；替换内部凭据和模型密钥。配置文件通过 Bash 加载，数据库 URL 等特殊字符值必须正确引用。当前 HTTP 示例使用 `COOKIE_SECURE=false`；两个前端改为 HTTPS 后设为 `true`。
 

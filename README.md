@@ -23,7 +23,7 @@
 
 ### 管理后台与账号
 
-- H5 和微信小程序均需登录，支持 H5 扫码登录、小程序确认登录、用户名密码登录和账号绑定。
+- H5 和微信小程序首页可直接浏览，发送消息、发起查询或查看个人数据时需要登录；支持 H5 扫码登录、小程序确认登录、用户名密码登录和账号绑定。发送前登录会返回原首页并保留输入内容。
 - 管理后台支持 RBAC、管理员 / 角色 / 菜单权限、用户、会话、字典、日志、在线会话管理。
 - 会话详情按轮次展示对话、路线、确认卡片和工具调用日志；工具日志包含工具名、状态、错误码、耗时、参数和结果摘要。
 - “系统概览”展示请求量、成功率、Token、工具执行次数和腾讯地图 API 调用次数。
@@ -72,7 +72,7 @@ CREATE DATABASE IF NOT EXISTS luxiango CHARACTER SET utf8mb4 COLLATE utf8mb4_uni
 
 - `backend/.env`：`MYSQL_URL`、`MYSQL_USER`、`MYSQL_PASSWORD`、`REDIS_*`、`AGENT_BASE_URL`、`AGENT_API_TOKEN`、首次管理员 `ADMIN_BOOTSTRAP_USERNAME` / `ADMIN_BOOTSTRAP_PASSWORD`；本地 HTTP 设置 `COOKIE_SECURE=false`。
 - `agents/.env`：`MODEL_API_KEY`、`MODEL_BASE_URL`、`MODEL_NAME`、`AGENT_API_TOKEN`、`REDIS_*`。
-- `app/miniapp/.env`：H5 开发留空 `VITE_API_BASE_URL`；真机或生产填写可访问的 HTTPS 后端地址。
+- `app/miniapp/.env`：`VITE_API_BASE_URL` 填后端根地址；留空时开发连接本机 8080。H5 开发通过 Vite 同源代理访问该地址；微信小程序直接请求该地址。仅覆盖 H5 开发代理时可设置 `MINIAPP_API_PROXY_TARGET`。
 - 微信扫码登录：配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`，并确保小程序包含确认页。
 
 后端与 Agent 的 `AGENT_API_TOKEN` 必须一致；使用同一个 Redis 时，`REDIS_DATABASE` 和 `REDIS_NAMESPACE` 也必须一致。
@@ -105,10 +105,12 @@ TENCENT_MAP_BUDGET_SECONDS=20
 | --- | --- | --- |
 | 后端 | `http://127.0.0.1:8080` | `/health/live`、`/health/ready` |
 | Agent | `http://127.0.0.1:8000` | `/health/live`、`/health/ready` |
-| H5 | `http://127.0.0.1:5173/` | - |
+| H5 | `http://localhost:5173/` | - |
 | 管理后台 | `http://127.0.0.1:5174/admin/` | - |
 
 管理端开发代理可通过 `app/admin/.env` 的 `ADMIN_API_PROXY_TARGET` 修改。后端启动时由 Flyway 自动执行数据库迁移。
+
+本地 H5 连接线上后端时，在 `app/miniapp/.env` 设置 `VITE_API_BASE_URL=https://agent.wealans.top`，重启 H5 开发服务并打开 `http://localhost:5173/`。浏览器向本地 `/api/` 发请求，由 Vite 转发到线上；账号和聊天流共用此代理。使用 localhost 可兼容线上后端的 Secure Cookie，无需修改线上 Cookie 配置。
 
 小程序构建：
 
@@ -141,6 +143,8 @@ npm --prefix app/miniapp run build:mp-weixin
 从零安装环境、连接已有 MySQL / Redis、构建、启动、发布与排障，按 [完整部署指南](docs/DEPLOYMENT.md) 顺序执行，无需 Docker。
 
 当前端口：miniapp 的 H5 网页 `80`、管理后台 `8864`、Java 后端 `8080`、Python Agent `8000`。两个前端的 `/api/` 均由 Nginx 转发到本机后端；后台访问 `http://服务器地址:8864/admin/`。
+
+HTTPS 配置已提供于 `deploy/nginx/luxiango-https.conf`，域名为 `agent.wealans.top`：H5/API 使用 `443`，`80` 跳转 HTTPS，后台使用 `https://agent.wealans.top:8864/admin/`。按 [部署指南第 12 节](docs/DEPLOYMENT.md#12-为-agentwealanstop-启用-https)先签发证书，再替换站点配置，并设置 `COOKIE_SECURE=true`。续期重载钩子为 `deploy/renew-nginx.sh`。
 
 ### 1. 构建产物
 

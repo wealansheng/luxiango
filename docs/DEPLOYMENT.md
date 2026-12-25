@@ -15,6 +15,8 @@
 
 微信小程序安装包运行在微信内，没有独立 HTTP 监听端口。这里的 miniapp 80 端口指其 H5 网页。
 
+`agent.wealans.top` 的 HTTPS 上线步骤见第 12 节：H5/API 使用 443，80 跳转到 HTTPS，后台保留 8864 并启用 TLS；后端 8080、Agent 8000 仍为本机 HTTP。前 11 节用于完成初次 HTTP 部署。
+
 约定代码目录 `/opt/luxiango`，静态目录 `/var/www/luxiango`，服务端配置 `/etc/luxiango/runtime.env`。将示例 `go.example.com` 替换为实际域名或服务器 IP；域名需先解析到服务器。
 
 云服务器安全组和已有主机防火墙需允许 TCP 80、8864，并保留 SSH 通道。8080、8000 保持本机监听。数据库若在远端，需允许应用服务器通过内网访问。
@@ -64,6 +66,7 @@ export NVM_DIR="$HOME/.nvm"
 nvm install 22
 nvm alias default 22
 nvm use 22
+npm config set registry https://registry.npmmirror.com
 npm install -g pm2
 
 node --version
@@ -72,6 +75,8 @@ pm2 --version
 ```
 
 以上步骤和后续 PM2 命令使用同一 Linux 账号。nvm 和 PM2 都有用户级状态；本文 root 终端对应 `/root`。
+
+前端 npm 依赖使用[淘宝 npm 镜像的新地址](https://developer.aliyun.com/mirror/NPM/) `registry.npmmirror.com`；Python 依赖使用下面的阿里云 PyPI 镜像，两者分别配置。
 
 ## 4. 安装 uv 和独立 Python 3.12
 
@@ -220,6 +225,22 @@ VITE_API_BASE_URL= npm --prefix app/miniapp run build:h5
 
 H5 的 API 根地址留空，通过当前网站 `/api/` 代理。管理端同样使用同源 API。这样在 80 和 8864 两个入口均可保持登录，无需配置跨域。
 
+### Python 依赖下载太慢
+
+先用 `uv --version` 检查版本；以下代理镜像配置需要 uv 0.13.13 或更新版本，旧版可用 `uv self update` 更新。按 Ctrl+C 中止慢速安装，在项目根目录执行：
+
+```bash
+export UV_PROXY_INDEX='aliyun=https://mirrors.aliyun.com/pypi/simple/'
+export UV_PROXY_INDEX_ALIYUN_PROXY_FOR='https://pypi.org/simple/'
+export UV_PROXY_INDEX_ALIYUN_ARTIFACT_BASE_URL='https://mirrors.aliyun.com/pypi/packages/'
+
+uv sync --project agents --locked --no-dev --python 3.12
+```
+
+此配置把锁文件中的 PyPI 下载地址映射到阿里云镜像，保留锁定版本与校验值，不需要删除 `uv.lock` 或清空缓存。环境变量只对当前终端及其子进程生效。镜像同步延迟可能导致个别版本暂不可用；若需要恢复官方源，用 `unset UV_PROXY_INDEX UV_PROXY_INDEX_ALIYUN_PROXY_FOR UV_PROXY_INDEX_ALIYUN_ARTIFACT_BASE_URL` 清除这三项。
+
+如果进度显示卡在 `cpython-3.12` 或 `python-build-standalone`，慢的是 Python 解释器下载；这与 PyPI 包镜像不同，需要单独排查 Python 下载地址。参考 [uv 代理镜像说明](https://docs.astral.sh/uv/concepts/indexes/#proxy-indexes)与[阿里云 PyPI 镜像说明](https://developer.aliyun.com/mirror/pypi)。
+
 产物应为：
 
 ```text
@@ -318,11 +339,146 @@ curl -fsS http://go.example.com:8864/api/admin/v1/auth/csrf
 
 HTTP 公网访问无法验证 H5 的浏览器定位能力；定位需要 HTTPS。微信真机也需要 HTTPS 合法域名，见下一节。
 
-## 12. 微信小程序与后续 HTTPS
+## 12. 为 agent.wealans.top 启用 HTTPS
 
-80 端口的 H5 可先用于 HTTP 联调。微信小程序发布前需准备可访问的 HTTPS API 域名：可在同一 Nginx 增加 443，也可由现有 HTTPS 网关转发到本机 80。部署证书时保留聊天流代理设置。若使用网关，确认其连接超时与 SSE 转发行为。
+完成后的入口：
 
-H5、后台改为通过 HTTPS 访问后，将 `COOKIE_SECURE=true` 并重新加载运行配置；该变量同时作用于两个前端入口，要一起切换或限制剩余的 HTTP 登录入口。证书申请和续期参考 [Certbot Nginx 官方说明](https://certbot.eff.org/instructions?os=snap&ws=nginx)。
+| 用途 | 地址 |
+| --- | --- |
+| H5 | `https://agent.wealans.top/` |
+| 普通用户 API | `https://agent.wealans.top/api/v1/` |
+| 后台 | `https://agent.wealans.top:8864/admin/` |
+| 后台 API | `https://agent.wealans.top:8864/api/admin/v1/` |
+| HTTP 入口 | `http://agent.wealans.top/` 自动跳转 HTTPS，ACME 验证路径除外 |
+
+### 12.1 确认解析与端口
+
+域名 A 记录应指向服务器公网 IPv4；如存在 AAAA 记录，该 IPv6 也需要能到达本机 Nginx。云安全组与现有防火墙允许 TCP 80、443、8864。8080、8000 保持本机监听。
+
+先确认后端与 Agent 的 `/health/ready` 返回 200。已有日志中的模型密钥缺失、MySQL 1045 需要按实际运行配置修复；HTTPS 配置完成后 API 仍依赖这两个服务。
+
+下文按系统 apt 管理的 Nginx 与 Certbot 执行。如果已用 snap 等方式安装 Certbot，使用现有安装方式管理更新与续期，不重复安装另一个版本。首次安装可执行：
+
+```bash
+apt-get update
+apt-get install -y certbot
+```
+
+### 12.2 启用证书验证路径
+
+先把本次更新的 `deploy/` 文件上传到服务器 `/opt/luxiango/deploy/`。以下步骤会备份当前站点配置，然后使用带 ACME 验证路径的 HTTP 配置。
+
+```bash
+cd /opt/luxiango
+install -d -m 700 /etc/luxiango
+cp -a /etc/nginx/sites-available/luxiango /etc/luxiango/nginx-before-https-$(date +%Y%m%d-%H%M%S).conf
+
+install -d -m 755 /var/www/letsencrypt/.well-known/acme-challenge
+install -d -m 755 /etc/nginx/snippets
+install -m 644 deploy/nginx/luxiango-api.conf /etc/nginx/snippets/luxiango-api.conf
+install -m 644 deploy/nginx/luxiango.conf /etc/nginx/sites-available/luxiango
+sed -i 's/go\.example\.com/agent.wealans.top/g' /etc/nginx/sites-available/luxiango
+
+nginx -t
+systemctl reload nginx
+```
+
+沿用第 10 节已启用的 `/etc/nginx/sites-enabled/luxiango` 软链接。各条命令成功后再执行下一条；若当前站点已经启用 HTTPS，不需要退回 HTTP，确认其保留以下验证路径后直接使用已有证书或执行续期。
+
+检查公开验证路径：
+
+```bash
+printf '%s\n' luxiango-acme-ok > /var/www/letsencrypt/.well-known/acme-challenge/luxiango-check
+curl -fsS http://agent.wealans.top/.well-known/acme-challenge/luxiango-check
+```
+
+应返回 `luxiango-acme-ok`。若失败，先检查 DNS、80 端口和 Nginx 是否命中本域名站点，再申请证书。
+
+### 12.3 申请证书
+
+```bash
+certbot certonly --webroot \
+  -w /var/www/letsencrypt \
+  --cert-name agent.wealans.top \
+  -d agent.wealans.top
+```
+
+按提示填写联系邮箱并阅读、接受适用条款。此方式不停止 Nginx。成功后应生成：
+
+```text
+/etc/letsencrypt/live/agent.wealans.top/fullchain.pem
+/etc/letsencrypt/live/agent.wealans.top/privkey.pem
+```
+
+已有覆盖该域名的有效证书时，也可直接使用；将下一个配置中的两项证书路径改成已有证书路径，并按原证书供应方维护续期。
+
+### 12.4 切换 HTTPS 并启用安全 Cookie
+
+在证书文件存在后，使用 HTTPS 配置替换同一个已启用站点，避免 HTTP、HTTPS 两份配置重复监听 8864：
+
+```bash
+cd /opt/luxiango
+install -m 644 deploy/nginx/luxiango-https.conf /etc/nginx/sites-available/luxiango
+nginx -t
+systemctl reload nginx
+
+nano /etc/luxiango/runtime.env
+```
+
+把运行配置中的 Cookie 设置改成：
+
+```bash
+COOKIE_SECURE=true
+```
+
+然后重新加载配置，仅重启需要更新 Cookie 配置的后端：
+
+```bash
+cd /opt/luxiango
+set -a
+. /etc/luxiango/runtime.env
+set +a
+pm2 restart deploy/ecosystem.config.cjs --only luxiango-backend --update-env
+```
+
+后台地址已升级为 **`https://agent.wealans.top:8864/admin/`**。两个前端均通过各自同源 `/api/` 访问 Java。H5 的 `VITE_API_BASE_URL` 留空；若此前构建写入了 HTTP 地址，按第 8、10 节重新构建并发布 H5。
+
+### 12.5 验证与自动续期
+
+等待 Java 启动完成后执行，HTTPS 检查保留正常证书校验：
+
+```bash
+curl -fsS http://127.0.0.1:8080/health/ready
+curl -fsS http://127.0.0.1:8000/health/ready
+curl -I http://agent.wealans.top/
+curl -I https://agent.wealans.top/
+curl -I https://agent.wealans.top:8864/admin/
+curl -fsS https://agent.wealans.top/api/v1/auth/csrf
+curl -fsS https://agent.wealans.top:8864/api/admin/v1/auth/csrf
+```
+
+HTTP 首页应返回 308，Location 为本域名 HTTPS 地址；两个 HTTPS 页面应正常返回，API 应返回 JSON。浏览器验证两端登录与聊天后执行 `pm2 save`。
+
+使用 apt 安装的 Certbot 时，安装续期后的 Nginx 重载钩子，并启用定时任务：
+
+```bash
+cd /opt/luxiango
+install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+install -m 755 deploy/renew-nginx.sh /etc/letsencrypt/renewal-hooks/deploy/luxiango-nginx
+systemctl enable --now certbot.timer
+systemctl list-timers certbot.timer
+certbot renew --cert-name agent.wealans.top --dry-run
+```
+
+钩子在成功续期后先检查 Nginx 配置，再重载证书。使用其他方式安装 Certbot 时，核对其自带的续期任务；不要重复创建定时任务。80 端口和 `/.well-known/acme-challenge/` 路径需持续可用，以便自动续期。参考 [Certbot Webroot 与续期说明](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)和 [Nginx HTTPS 配置说明](https://nginx.org/en/docs/http/configuring_https_servers.html)。
+
+这里通过 `--cert-name` 只测试当前项目证书；不带此参数的 `certbot renew --dry-run` 会测试服务器上所有证书。自动续期任务默认仍处理全部已有证书，其他站点的失败需要分别修复。
+
+若日志显示连接 `acme-staging-v02.api.letsencrypt.org` 超时，说明模拟续期访问测试签发端点时发生网络超时，不能据此判断验证路径是否正常；已签发的正式证书不会被此测试替换。先检查该服务器的出站连接，再重试指定证书的模拟续期。
+
+如果其他证书报 `Could not bind TCP port 80`，检查该证书是否使用 standalone 验证器。仍在使用的站点可在正确提供 ACME 文件路径后迁移到 webroot；需根据 `certbot --version` 选择对应的配置修改流程。参见 [Certbot 续期配置修改说明](https://eff-certbot.readthedocs.io/en/stable/using.html#modifying-the-renewal-configuration-of-existing-certificates)。
+
+### 12.6 发布微信小程序
 
 微信相关服务端配置：
 
@@ -337,7 +493,7 @@ WECHAT_CODE_CHECK_PATH=true
 
 ```bash
 cd /opt/luxiango
-VITE_API_BASE_URL=https://实际HTTPS域名 npm --prefix app/miniapp run build:mp-weixin
+VITE_API_BASE_URL=https://agent.wealans.top npm --prefix app/miniapp run build:mp-weixin
 ```
 
 将 `app/miniapp/dist/build/mp-weixin` 下载到开发电脑，导入微信开发者工具。配置 request 合法域名、定位声明及所需权限，完成真机检查后上传、审核、发布。H5 扫码登录需要发布包包含 `pages/login/confirm`，且服务端 AppID 与小程序一致。密钥不能放进任何 `VITE_` 变量。
