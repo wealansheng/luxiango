@@ -321,6 +321,8 @@ systemctl reload nginx
 
 配置包含两个监听端口，以及两端共用的 API 代理；聊天流已关闭响应缓冲、缓存和压缩。`proxy_pass` 保留 `/api/` 前缀。不要给前端配置 `http://127.0.0.1:8080`，用户浏览器中的 localhost 指向用户设备。
 
+管理端与 H5 都使用 history 路由，URL 不带 `#`。H5 通过 `try_files $uri $uri/ /index.html` 回退；管理端通过 `try_files $uri $uri/ /admin/index.html` 回退。HTTP 与 HTTPS 示例均已包含这些规则；更新前端后应检查 `/pages/chat/index`、`/pages/login/index` 和 `/admin/login` 的直接访问与刷新。`/api/` 和证书验证路径保留各自的独立处理。
+
 ## 11. 验证外部访问
 
 把以下地址替换成实际域名或公网 IP：

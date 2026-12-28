@@ -48,6 +48,8 @@ Agent 的 `UsageMiddleware` 只统计 `POST /internal/v1/chat/stream`，覆盖�
 
 ## 本地启动与测试
 
+管理端和 H5 统一使用 history 路由，分别以 `/admin/` 和 `/` 为基础路径；H5 首页为 `http://localhost:5173/pages/chat/index`，管理端登录页为 `http://127.0.0.1:5174/admin/login`。开发服务支持路由回退，生产环境使用仓库 Nginx 示例中的 `try_files` 规则，保证直接访问子页面和刷新时返回对应前端的 `index.html`。
+
 本地 H5 可直接调试线上后端：在 `app/miniapp/.env` 设置 `VITE_API_BASE_URL=https://agent.wealans.top`，然后运行 `npm --prefix app/miniapp run dev:h5` 并打开 `http://localhost:5173/`。H5 开发时账号接口和聊天流都使用相对 `/api/`；Vite 默认代理到 `VITE_API_BASE_URL`，可用 `MINIAPP_API_PROXY_TARGET` 单独覆盖，均留空则代理到本机 8080。微信小程序和 H5 生产包继续按 `VITE_API_BASE_URL` 访问后端。
 
 线上会话使用 Secure、SameSite=Strict Cookie，本地调试需通过 localhost 同源代理保持 Cookie 与 CSRF 链路；不要从本地 H5 直接跨域请求线上登录接口。代理仍校验线上 HTTPS 证书，线上 `COOKIE_SECURE=true` 保持不变。修改环境变量后重启 Vite。

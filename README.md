@@ -110,6 +110,8 @@ TENCENT_MAP_BUDGET_SECONDS=20
 
 管理端开发代理可通过 `app/admin/.env` 的 `ADMIN_API_PROXY_TARGET` 修改。后端启动时由 Flyway 自动执行数据库迁移。
 
+管理端和 H5 均使用 history 路由：管理端基础路径 `/admin/`，H5 基础路径 `/`，页面 URL 不带 `#`。例如 H5 首页 `/pages/chat/index`、管理端登录页 `/admin/login`。生产 Nginx 需要保留对应的 `index.html` 回退规则，以支持直接访问和刷新子页面。
+
 本地 H5 连接线上后端时，在 `app/miniapp/.env` 设置 `VITE_API_BASE_URL=https://agent.wealans.top`，重启 H5 开发服务并打开 `http://localhost:5173/`。浏览器向本地 `/api/` 发请求，由 Vite 转发到线上；账号和聊天流共用此代理。使用 localhost 可兼容线上后端的 Secure Cookie，无需修改线上 Cookie 配置。
 
 小程序构建：

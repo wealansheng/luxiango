@@ -6,7 +6,7 @@
   "versionCode": "100",
   "transformPx": false,
   "uniStatistics": { "enable": false },
-  "h5": { "title": "路享 Go · 公共交通助手", "router": { "mode": "hash" } },
+  "h5": { "title": "路享 Go · 公共交通助手", "router": { "mode": "history", "base": "/" } },
   "mp-weixin": {
     "appid": "wxd792f0c989f1071f",
     "setting": { "urlCheck": true, "es6": true, "minified": true },
